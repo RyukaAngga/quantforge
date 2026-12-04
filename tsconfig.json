@@ -1,0 +1,33 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2022"],
+    "declaration": true,
+    "declarationMap": true,
+    "sourceMap": true,
+    "strict": true,
+    "noImplicitOverride": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "composite": true
+  },
+  "files": [],
+  "references": [
+    { "path": "packages/event-schema" },
+    { "path": "packages/domain" },
+    { "path": "packages/config" },
+    { "path": "packages/logging" },
+    { "path": "services/market-data" },
+    { "path": "services/market-state" },
+    { "path": "services/feature-engine" },
+    { "path": "services/pattern-engine" },
+    { "path": "services/statistical-engine" },
+    { "path": "infra/postgres" }
+  ]
+}

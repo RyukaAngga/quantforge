@@ -1,0 +1,26 @@
+{
+  "name": "quantforge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Modular quantitative market-data research platform with deterministic paper trading",
+  "workspaces": [
+    "packages/*",
+    "services/*",
+    "infra/*"
+  ],
+  "scripts": {
+    "build": "tsc -b packages/event-schema packages/domain packages/config packages/logging services/market-data services/market-state services/feature-engine services/pattern-engine services/statistical-engine infra/postgres",
+    "clean": "tsc -b --clean packages/event-schema packages/domain packages/config packages/logging services/market-data services/market-state services/feature-engine services/pattern-engine services/statistical-engine infra/postgres",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc -b packages/event-schema packages/domain packages/config packages/logging services/market-data services/market-state services/feature-engine services/pattern-engine services/statistical-engine infra/postgres",
+    "lint": "eslint \"{packages,services,infra,tests}/**/*.ts\""
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/pg": "^8.11.10",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8",
+    "zod": "^3.24.1"
+  }
+}
