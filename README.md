@@ -89,11 +89,11 @@ Identitas artefak model (`model_id`) dihitung dengan `SHA-256` deterministik ata
 
 **1. Kronologi Eksekusi Tanpa Look-Ahead & Horizon Candle:**
 
-$$t_{\text{decision}} \le t_{\text{sim\_exec}} \le t_{\text{fill}} = t_{\text{open}}[j], \qquad j = \min\left\{\, k > i \;\middle|\; t_{\text{open}}[k] \ge t_{\text{sim\_exec}} \,\right\}, \qquad j_{\text{exit}} = j + H$$
+$$t_{\text{decision}} \le t_{\text{sim-exec}} \le t_{\text{fill}} = t_{\text{open}}[j], \qquad j = \min\left\{\, k > i \;\middle|\; t_{\text{open}}[k] \ge t_{\text{sim-exec}} \,\right\}, \qquad j_{\text{exit}} = j + H$$
 
 **2. Decision-Locked Slippage, Sizing Notional Tetap & Konservasi PnL ($V_{\text{target}} = 10{,}000$ USDT):**
 
-$$C_{\text{slippage}} = \frac{\text{spread\_bps}}{20{,}000} + \alpha \cdot \sigma_i \quad (0 \le C_{\text{slippage}} < 1), \qquad Q = \frac{V_{\text{target}}}{P_{\text{fill,entry}}}$$
+$$C_{\text{slippage}} = \frac{\text{spread-bps}}{20{,}000} + \alpha \cdot \sigma_i \quad (0 \le C_{\text{slippage}} < 1), \qquad Q = \frac{V_{\text{target}}}{P_{\text{fill,entry}}}$$
 
 $$\text{PnL}_{\text{net}} = \text{PnL}_{\text{gross}} - \text{Fee}_{\text{entry}} - \text{Fee}_{\text{exit}}, \qquad \left|\text{PnL}_{\text{net}} - (\text{PnL}_{\text{gross}} - \text{Fee}_{\text{total}})\right| \le 10^{-12}$$
 
