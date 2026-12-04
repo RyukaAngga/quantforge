@@ -89,7 +89,7 @@ Identitas artefak model (`model_id`) dihitung dengan `SHA-256` deterministik ata
 
 **1. Kronologi Eksekusi Tanpa Look-Ahead & Horizon Candle:**
 
-$$t_{\text{decision}} \le t_{\text{sim-exec}} \le t_{\text{fill}} = t_{\text{open}}[j], \qquad j = \min\left\{\, k > i \;\middle|\; t_{\text{open}}[k] \ge t_{\text{sim-exec}} \,\right\}, \qquad j_{\text{exit}} = j + H$$
+$$t_{\text{decision}} \le t_{\text{sim-exec}} \le t_{\text{fill}} = t_{\text{open}}[j], \qquad j = \min\left\lbrace\, k > i \;\middle|\; t_{\text{open}}[k] \ge t_{\text{sim-exec}} \,\right\rbrace, \qquad j_{\text{exit}} = j + H$$
 
 **2. Decision-Locked Slippage, Sizing Notional Tetap & Konservasi PnL ($V_{\text{target}} = 10{,}000$ USDT):**
 
