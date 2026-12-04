@@ -9,11 +9,11 @@
     "infra/*"
   ],
   "scripts": {
-    "build": "tsc -b packages/event-schema packages/domain packages/config packages/logging services/market-data services/market-state services/feature-engine services/pattern-engine services/statistical-engine infra/postgres",
-    "clean": "tsc -b --clean packages/event-schema packages/domain packages/config packages/logging services/market-data services/market-state services/feature-engine services/pattern-engine services/statistical-engine infra/postgres",
+    "build": "tsc -b packages/event-schema packages/domain packages/config packages/logging services/market-data services/market-state services/feature-engine services/pattern-engine services/statistical-engine infra/postgres services/signal-engine services/paper-execution",
+    "clean": "tsc -b --clean packages/event-schema packages/domain packages/config packages/logging services/market-data services/market-state services/feature-engine services/pattern-engine services/statistical-engine infra/postgres services/signal-engine services/paper-execution",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc -b packages/event-schema packages/domain packages/config packages/logging services/market-data services/market-state services/feature-engine services/pattern-engine services/statistical-engine infra/postgres",
+    "typecheck": "tsc -b packages/event-schema packages/domain packages/config packages/logging services/market-data services/market-state services/feature-engine services/pattern-engine services/statistical-engine infra/postgres services/signal-engine services/paper-execution",
     "lint": "eslint \"{packages,services,infra,tests}/**/*.ts\""
   },
   "devDependencies": {

@@ -1,0 +1,17 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "outDir": "./dist",
+    "rootDir": "./src"
+  },
+  "include": ["src/**/*"],
+  "references": [
+    { "path": "../../packages/event-schema" },
+    { "path": "../../packages/domain" },
+    { "path": "../../packages/logging" },
+    { "path": "../market-state" },
+    { "path": "../feature-engine" },
+    { "path": "../pattern-engine" },
+    { "path": "../statistical-engine" }
+  ]
+}

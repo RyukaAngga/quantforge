@@ -28,6 +28,8 @@
     { "path": "services/feature-engine" },
     { "path": "services/pattern-engine" },
     { "path": "services/statistical-engine" },
-    { "path": "infra/postgres" }
+    { "path": "infra/postgres" },
+    { "path": "services/signal-engine" },
+    { "path": "services/paper-execution" }
   ]
 }
