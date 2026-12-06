@@ -24,6 +24,7 @@ export const PROTECTED_ROOTS = [
   'tests/phase2',
   'tests/phase3',
   'tests/phase4',
+  'tests/phase4_1',
   'tests/phase5',
   'docs',
   '.agents',
@@ -33,8 +34,19 @@ export const PROTECTED_FILES = ['AGENTS.md', 'package-lock.json'];
 
 const ALL_PROTECTED_PATHS = [...PROTECTED_ROOTS, ...PROTECTED_FILES];
 
+export const DEFAULT_BASELINE_TAG = 'phase5.1-accepted';
+
+/**
+ * Pinned commit SHA-1 for known immutable baseline tags so accidental or malicious
+ * tag re-pointing (`git tag -f`) is detected immediately.
+ */
+export const PINNED_TAG_COMMITS = Object.freeze({
+  'phase5.1-accepted': '69adcaf6cb2c3e543d64b76bd855343d79ad7b0b',
+  'baseline-m1-phase5.0': '356d296cb345553de9dfe400aa6a534e5f36e4fa',
+});
+
 function parseArgs(argv) {
-  let tag = 'phase5.1-accepted';
+  let tag = DEFAULT_BASELINE_TAG;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--tag') {
@@ -93,10 +105,26 @@ function main() {
   }
   const tagCommitSha = commitRes.stdout.trim();
 
+  // Verify pinned commit for known baseline tags (detects tag re-pointing / mutation)
+  if (Object.prototype.hasOwnProperty.call(PINNED_TAG_COMMITS, tag)) {
+    const expectedCommit = PINNED_TAG_COMMITS[tag];
+    if (tagCommitSha !== expectedCommit) {
+      console.error(
+        `PROTECTED_BASELINE_TAG_VERIFICATION: FAIL — Tag "${tag}" points to unexpected commit (tag may have been moved!)`,
+      );
+      console.error(`  Expected commit: ${expectedCommit}`);
+      console.error(`  Actual commit:   ${tagCommitSha}`);
+      process.exit(1);
+    }
+  }
+
   console.log(`Repository root: ${repoRoot}`);
   console.log(`Tag: ${tag}`);
   console.log(`Tag object: ${tagObjectSha}`);
   console.log(`Resolved commit: ${tagCommitSha}`);
+  if (Object.prototype.hasOwnProperty.call(PINNED_TAG_COMMITS, tag)) {
+    console.log(`Pinned commit verified: ${PINNED_TAG_COMMITS[tag]}`);
+  }
   console.log(`Protected roots (${PROTECTED_ROOTS.length}): ${PROTECTED_ROOTS.join(', ')}`);
   console.log(`Protected files (${PROTECTED_FILES.length}): ${PROTECTED_FILES.join(', ')}`);
 

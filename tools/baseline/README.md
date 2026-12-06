@@ -1,0 +1,28 @@
+# QuantForge Baseline Verification Tooling
+
+## Authoritative Verifier
+
+Use the zero-dependency Git-tag-based verifier tracked in this repository:
+
+```bash
+node tools/baseline/verify-against-tag.mjs [--tag <tag-name>]
+```
+
+- **Default tag:** `phase5.1-accepted` (pinned to commit `69adcaf6cb2c3e543d64b76bd855343d79ad7b0b`).
+- **What it checks:**
+  1. Target Git tag exists and resolves to a commit.
+  2. For pinned baseline tags (`phase5.1-accepted`, `baseline-m1-phase5.0`), the resolved commit matches the embedded SHA-1 (detects moved/re-pointed tags such as `git tag -f`).
+  3. `git diff --name-status --no-renames <tag-commit> -- <protected roots & files>` is empty.
+  4. `git ls-files --others --exclude-standard -- <protected roots & files>` is empty (no untracked files inside protected roots).
+- **Line-ending resilience:** Combined with root `.gitattributes` (`* text=auto eol=lf`), verification compares normalized Git tree content across Windows, Linux, and macOS without false positives from `core.autocrlf`.
+- **Protected roots (15):** `packages`, `infra`, `services/market-data`, `services/market-state`, `services/feature-engine`, `services/pattern-engine`, `services/statistical-engine`, `tests/phase1`, `tests/phase2`, `tests/phase3`, `tests/phase4`, `tests/phase4_1`, `tests/phase5`, `docs`, `.agents` (plus `AGENTS.md`, `package-lock.json`).
+- **Scope note:** `tools/` is intentionally **outside** the protected baseline roots.
+
+## Deprecated Legacy Verifier & SHA-256 Manifests
+
+The earlier external scratch verifier (`verify_protected_baseline.mjs`) and raw-byte JSON manifests (`phase1_5_protected_baseline.sha256.json`, `phase1_5_v5.0_baseline.sha256.json`, `phase1_5_1_protected_baseline.sha256.json`) stored outside version control are **DEPRECATED (usang)** and retained solely as historical audit archives:
+
+- They computed SHA-256 over **raw working-tree bytes**, making them sensitive to Windows `core.autocrlf` CRLF/LF checkout differences.
+- They lived outside Git version control, requiring manual path updates and manifest regeneration after merges.
+
+All ongoing baseline checks MUST use `tools/baseline/verify-against-tag.mjs`.
