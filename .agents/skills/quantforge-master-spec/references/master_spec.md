@@ -2183,16 +2183,21 @@ types.ts
 StatisticalEngineConfig.ts
 MetaLabelCandidateBuilder.ts
 MetaFeatureBuilder.ts
-ResearchCostModel.ts
-MetaLabelBuilder.ts
+ResearchCostModel.ts          # default round-trip cost 12 bps (5 bps fee + 1 bps slippage per leg x 2; LEGACY_ONE_WAY 6 bps opt-in)
+MetaLabelBuilder.ts           # default executable open-to-open labels: open[i+1] -> open[i+1+H]
 LogisticMetaModel.ts
 RidgeReturnModel.ts
-PurgedWalkForward.ts
+PurgedWalkForward.ts          # retained for hyperparameter tuning / legacy reference
+ExpandingWalkForward.ts       # authoritative one-way expanding walk-forward out-of-fold evaluation
+FoldManifest.ts               # canonical hashed fold manifest (ewf-v1.1.0)
+CanonicalSerializer.ts
 ModelEvaluator.ts
 ModelLineage.ts
 StatisticalEngine.ts
 index.ts
 ```
+
+Phase 5.1 verification baseline: `47/47` test files, `269/269` tests passing (`103/103` across 17 Phase 5 test files).
 
 ---
 
