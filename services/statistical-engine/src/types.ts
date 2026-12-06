@@ -1,14 +1,12 @@
 /**
- * QuantForge Phase 5 — System 2 Statistical / ML Meta-Label Filter
+ * QuantForge Phase 5 / 5.1 — System 2 Statistical / ML Meta-Label Filter
  * Type Definitions
- *
- * Frozen contract: phase_5_implementation_plan.md
  *
  * PHASE BOUNDARY:
  *  - System 2 evaluates candidate evidence produced by System 1.
  *  - Pure statistical evaluation / prediction filter.
  *  - NO trade recommendations, NO BUY/SELL signals, NO order execution,
- *    NO risk management, NO position sizing, NO exchange credentials.
+ *    NO exchange credentials.
  */
 
 export type HypothesisDirection = 'LONG' | 'SHORT';
@@ -21,19 +19,78 @@ export type TargetHorizon = 1 | 5 | 15 | 60;
 export type SlippageModelType = 'FIXED_BPS' | 'HALF_SPREAD_PLUS_VOLATILITY';
 
 /**
- * Research cost configuration.
+ * D3: Cost accounting mode.
+ *  - 'ROUND_TRIP'     : Default Phase 5.1 mode (entry + exit fees & slippage).
+ *  - 'LEGACY_ONE_WAY' : Opt-in recorded legacy Phase 5.0 mode (single-leg 6 bps).
+ */
+export type CostAccountingMode = 'ROUND_TRIP' | 'LEGACY_ONE_WAY';
+
+/**
+ * D4: Label pricing mode.
+ *  - 'EXECUTABLE_OPEN' : Default Phase 5.1 mode (open[i+1] -> open[i+1+H]).
+ *  - 'LEGACY_CLOSE'    : Opt-in legacy Phase 5.0 mode (close[i] -> close[i+H]).
+ */
+export type LabelPricingMode = 'EXECUTABLE_OPEN' | 'LEGACY_CLOSE';
+
+/**
+ * R3: Exclusion reasons for MetaLabel / DatasetSample.
+ * Adds explicit 'DATA_GAP' for non-contiguous candle spans i -> i+1+H.
+ */
+export type MetaDatasetExclusionReason =
+  | null
+  | 'MISSING_TARGET'
+  | 'DATA_GAP'
+  | 'INVALID_PRICE';
+
+/**
+ * C7: Explicit evaluation scope tagging separating legacy in-sample vs OOS walk-forward.
+ */
+export type EvaluationScope = 'IN_SAMPLE_LEGACY' | 'OUT_OF_SAMPLE_WALK_FORWARD';
+
+/**
+ * Research cost configuration (D2, D3, R2, R5).
  */
 export interface ResearchCostConfig {
-  /** Baseline fee in bps (Default: 5.0 = 0.0005) */
+  /** Baseline fee in bps per leg (Default: 5.0 = 0.0005) */
   fee_bps: number;
   /** Slippage model selection */
   slippage_model: SlippageModelType;
-  /** Fixed slippage in bps (used if slippage_model is FIXED_BPS, default: 1.0) */
+  /** D3: Accounting mode ('ROUND_TRIP' default; 'LEGACY_ONE_WAY' opt-in) */
+  cost_mode?: CostAccountingMode;
+  /** Fixed slippage in bps per leg (used if slippage_model is FIXED_BPS, default: 1.0) */
   fixed_slippage_bps?: number;
+  /** D2: Explicit candle-level latency penalty as slippage in bps per leg (default: 0.0) */
+  latency_slippage_bps?: number;
   /** Bid-ask spread in bps (used if slippage_model is HALF_SPREAD_PLUS_VOLATILITY) */
   spread_bps?: number;
   /** Alpha volatility multiplier (used if slippage_model is HALF_SPREAD_PLUS_VOLATILITY) */
   volatility_multiplier?: number;
+}
+
+/**
+ * Resolved research cost configuration with all defaults materialized (R5).
+ */
+export interface ResolvedResearchCostConfig {
+  readonly fee_bps: number;
+  readonly slippage_model: SlippageModelType;
+  readonly cost_mode: CostAccountingMode;
+  readonly fixed_slippage_bps: number;
+  readonly latency_slippage_bps: number;
+  readonly spread_bps: number;
+  readonly volatility_multiplier: number;
+}
+
+/**
+ * R2: Shared executable round-trip net return output (reusable by Phase 6).
+ */
+export interface ExecutableNetReturnResult {
+  readonly entry_fill_price: number;
+  readonly exit_fill_price: number;
+  readonly gross_return: number;
+  readonly entry_fee_rate: number;
+  readonly exit_fee_rate: number;
+  readonly net_return_exact: number;
+  readonly log_gross_return: number;
 }
 
 /**
@@ -59,15 +116,12 @@ export interface MetaLabelCandidate {
 
 /**
  * Combined feature vector at t_candidate.
- * Reconciles P1 (non-ordinal direction encoding), P8 (Phase 3 feature keys), and P12 (canonical ordering).
  */
 export interface MetaFeatureVector {
   candidate_id: string;
-  timestamp_us: number;             // t_candidate
-  // P1: Non-ordinal Direction Encoding (0 | 1)
-  direction_long: 0 | 1;            // 1 for LONG, 0 for SHORT
-  direction_short: 0 | 1;           // 1 for SHORT, 0 for LONG
-  // Pattern-derived features (strictly non-ordinal)
+  timestamp_us: number;
+  direction_long: 0 | 1;
+  direction_short: 0 | 1;
   pattern_length: number;
   u_count: number;
   d_count: number;
@@ -75,40 +129,41 @@ export interface MetaFeatureVector {
   u_ratio: number;
   d_ratio: number;
   n_ratio: number;
-  // P8: Phase 3 Market-derived features (exact Phase 3 string keys)
   market_features: Record<string, number>;
-  // Combined feature map
   feature_map: Record<string, number>;
-  // P12: Immutable canonical feature names ordering array for model matrix construction
   feature_names: string[];
 }
 
 /**
  * Target label for Logistic (binary meta-label) and Ridge (continuous return).
- * Reconciles P2 (candle-index offset i+H).
+ * D4: Default mode uses open[i+1] -> open[i+1+H]; legacy mode uses close[i] -> close[i+H].
  */
 export interface MetaLabel {
   candidate_id: string;
   direction: HypothesisDirection;
   horizon: TargetHorizon;
-  candidate_candle_index: number;   // Index i
-  target_candle_index: number;      // Index i + H (offset by H candles)
-  timestamp_us: number;             // t_candidate (timestamp at index i)
-  target_timestamp_us: number | null; // timestamp at index i + H (null if i + H >= candle count)
-  price_candidate: number;          // P_close[i]
-  price_target: number | null;      // P_close[i + H] (null if i + H >= candle count)
-  gross_return: number | null;      // R_gross_LONG or R_gross_SHORT
-  total_cost: number;               // C = C_fee + C_slippage
-  net_return: number | null;        // R_net = R_gross - C
-  binary_meta_label: number | null; // M = 1 if R_net > 0 else 0 (null if future unavailable)
-  continuous_target: number | null; // y(t,H) = R_gross (null if future unavailable)
-  is_valid: boolean;                // False if target index extends past finalized dataset
+  candidate_candle_index: number;
+  entry_candle_index?: number;
+  target_candle_index: number;
+  timestamp_us: number;
+  entry_timestamp_us?: number | null;
+  target_timestamp_us: number | null;
+  price_candidate: number;
+  price_target: number | null;
+  gross_return: number | null;
+  total_cost: number;
+  net_return: number | null;
+  binary_meta_label: number | null;
+  continuous_target: number | null;
+  is_valid: boolean;
+  label_mode?: LabelPricingMode;
+  exclusion_reason?: MetaDatasetExclusionReason;
 }
 
 export interface DatasetSample {
-  sample_id: string;                // `ms_${candidate_id}_H${horizon}`
+  sample_id: string;
   candidate_id: string;
-  match_id: string;                 // Source PatternMatchEvent match_id for shared-source dependency grouping
+  match_id: string;
   pattern_id: string;
   instrument: string;
   interval: string;
@@ -120,7 +175,7 @@ export interface DatasetSample {
   binary_meta_label: number | null;
   continuous_target: number | null;
   is_ml_ready: boolean;
-  exclusion_reason: string | null;
+  exclusion_reason: MetaDatasetExclusionReason;
 }
 
 export interface ValidationFold {
@@ -136,8 +191,10 @@ export interface LogisticPrediction {
   direction: HypothesisDirection;
   horizon: TargetHorizon;
   timestamp_us: number;
-  p_meta: number;                   // Probability in [0, 1]
+  p_meta: number;
   actual_label: number | null;
+  fold_index?: number;
+  model_id?: string;
 }
 
 export interface RidgePrediction {
@@ -145,8 +202,10 @@ export interface RidgePrediction {
   direction: HypothesisDirection;
   horizon: TargetHorizon;
   timestamp_us: number;
-  predicted_return: number;        // Continuous predicted return
+  predicted_return: number;
   actual_return: number | null;
+  fold_index?: number;
+  model_id?: string;
 }
 
 export interface ClassificationMetrics {
@@ -171,11 +230,9 @@ export interface RegressionMetrics {
   sample_count: number;
 }
 
-/**
- * Model Lineage Metadata with explicit seed.
- */
 export interface ModelLineageMetadata {
-  model_id: string;                 // Deterministic SHA-256 hash
+  model_id: string;
+  model_id_schema_version?: string;
   model_type: 'LOGISTIC_META' | 'RIDGE_RETURN';
   model_version: string;
   dataset_identity: string;
@@ -183,14 +240,24 @@ export interface ModelLineageMetadata {
   horizon: TargetHorizon;
   direction: HypothesisDirection;
   hyperparameters: Record<string, number | string>;
-  seed: number;                     // Explicit random/solver seed field
+  seed: number;
   training_sample_count: number;
-  created_at_us: number;            // Operational metadata only (excluded from model_id hash)
+  fold_index?: number;
+  train_start_candle_index?: number;
+  train_end_candle_index?: number;
+  val_start_candle_index?: number;
+  val_end_candle_index?: number;
+  purge_candles?: number;
+  label_mode?: LabelPricingMode;
+  cost_mode?: CostAccountingMode;
+  created_at_us: number;
 }
 
 export interface StatisticalEngineConfigOptions {
   engine_version?: string;
   cost?: Partial<ResearchCostConfig>;
+  label_mode?: LabelPricingMode;
+  interval_us?: number;
   supported_horizons?: TargetHorizon[];
   logistic_learning_rate?: number;
   logistic_max_iterations?: number;
@@ -198,4 +265,125 @@ export interface StatisticalEngineConfigOptions {
   logistic_lambda?: number;
   ridge_lambda?: number;
   solver_seed?: number;
+}
+
+/**
+ * D1 / R1: Expanding walk-forward configuration & schedule DTOs.
+ */
+export interface ExpandingWalkForwardConfig {
+  readonly max_horizon: TargetHorizon;
+  readonly min_train_candles: number;
+  readonly val_window_candles: number;
+  readonly min_train_samples?: number;
+  readonly label_mode?: LabelPricingMode;
+}
+
+export interface SharedFoldScheduleEntry {
+  readonly fold_index: number;
+  readonly val_start_candle_index: number;
+  readonly val_end_candle_index: number;
+}
+
+export interface ExpandingFold {
+  readonly fold_index: number;
+  readonly train_indices: number[];
+  readonly val_indices: number[];
+  readonly purged_indices: number[];
+  readonly train_start_candle_index: number;
+  readonly train_end_candle_index: number;
+  readonly val_start_candle_index: number;
+  readonly val_end_candle_index: number;
+  readonly purge_candles: number;
+  readonly status: 'EVALUATED' | 'SKIPPED';
+}
+
+export interface FoldValidityWindow {
+  readonly train_start_candle_index: number;
+  readonly train_end_candle_index: number;
+  readonly val_start_candle_index: number;
+  readonly val_end_candle_index: number;
+  readonly val_start_timestamp_us: number;
+  readonly val_end_timestamp_us: number;
+  readonly purge_candles: number;
+}
+
+export interface FoldManifestEntry {
+  readonly fold_index: number;
+  readonly direction: HypothesisDirection;
+  readonly horizon: TargetHorizon;
+  readonly status: 'EVALUATED' | 'SKIPPED';
+  readonly logistic_model_id: string | null;
+  readonly ridge_model_id: string | null;
+  readonly window: FoldValidityWindow;
+  readonly training_sample_count: number;
+  readonly val_sample_count: number;
+}
+
+export interface FoldManifest {
+  readonly fold_schema_version: string;
+  readonly model_id_schema_version: string;
+  readonly dataset_identity: string;
+  readonly feature_set_version: string;
+  readonly engine_config_hash: string;
+  readonly label_mode: LabelPricingMode;
+  readonly cost_mode: CostAccountingMode;
+  readonly direction: HypothesisDirection;
+  readonly horizon: TargetHorizon;
+  readonly folds: readonly FoldManifestEntry[];
+  readonly fold_manifest_hash: string;
+}
+
+export interface FoldModelValidityCheckInput {
+  readonly direction: HypothesisDirection;
+  readonly horizon: TargetHorizon;
+  readonly decision_candle_index: number;
+  readonly decision_timestamp_us: number;
+  readonly logistic_model_id: string | null;
+  readonly ridge_model_id: string | null;
+}
+
+export type FoldValidityFailureReason =
+  | 'FOLD_MANIFEST_DIRECTION_MISMATCH'
+  | 'FOLD_MANIFEST_HORIZON_MISMATCH'
+  | 'NO_COVERING_FOLD'
+  | 'AMBIGUOUS_OVERLAPPING_FOLD'
+  | 'FOLD_NOT_EVALUATED'
+  | 'MODEL_ID_MISMATCH_FOR_FOLD'
+  | 'DECISION_TIMESTAMP_OUT_OF_FOLD_WINDOW';
+
+export interface FoldValidityResult {
+  readonly valid: boolean;
+  readonly fold_index: number | null;
+  readonly reason: FoldValidityFailureReason | null;
+}
+
+export interface FoldModelValidityVerifier {
+  verify(input: FoldModelValidityCheckInput): FoldValidityResult;
+}
+
+export interface EvaluatedFoldResult extends ExpandingFold {
+  readonly logistic_weights: { beta0: number; beta: number[] } | null;
+  readonly ridge_weights: { beta0: number; beta: number[] } | null;
+  readonly logistic_lineage: ModelLineageMetadata | null;
+  readonly ridge_lineage: ModelLineageMetadata | null;
+}
+
+export interface ExpandingWalkForwardResult {
+  readonly evaluation_scope: 'OUT_OF_SAMPLE_WALK_FORWARD';
+  readonly direction: HypothesisDirection;
+  readonly horizon: TargetHorizon;
+  readonly dataset_identity: string;
+  readonly manifest: FoldManifest;
+  readonly folds: readonly EvaluatedFoldResult[];
+  readonly logistic_predictions: readonly (LogisticPrediction & {
+    readonly fold_index: number;
+    readonly model_id: string;
+  })[];
+  readonly ridge_predictions: readonly (RidgePrediction & {
+    readonly fold_index: number;
+    readonly model_id: string;
+  })[];
+  readonly unpredicted_candidate_ids: readonly string[];
+  readonly classification_metrics: ClassificationMetrics;
+  readonly regression_metrics: RegressionMetrics;
 }

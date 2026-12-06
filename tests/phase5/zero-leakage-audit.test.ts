@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { StatisticalEngine } from '../../services/statistical-engine/src/pipeline/StatisticalEngine.js';
+import { StatisticalEngineConfig } from '../../services/statistical-engine/src/config/StatisticalEngineConfig.js';
 import type { PatternMatchEvent } from '../../services/pattern-engine/src/types.js';
 import type { CanonicalCandleEvent } from '../../packages/event-schema/src/candle.js';
 import type { FeatureVector } from '../../services/feature-engine/src/types.js';
@@ -63,7 +64,12 @@ function makeFeatureSnapshot(idx: number): FeatureVector {
 }
 
 describe('Phase 5 Zero-Leakage Audit', () => {
-  const engine = new StatisticalEngine();
+  const engine = new StatisticalEngine(
+    new StatisticalEngineConfig({
+      label_mode: 'LEGACY_CLOSE',
+      cost: { cost_mode: 'LEGACY_ONE_WAY' },
+    }),
+  );
 
   it('Test A (Future Extension Invariance): adding future candles does not change past features', () => {
     const candles1 = [makeCandle(0, 100), makeCandle(1, 101), makeCandle(2, 102), makeCandle(3, 103), makeCandle(4, 104), makeCandle(5, 105), makeCandle(6, 106), makeCandle(7, 107)];
