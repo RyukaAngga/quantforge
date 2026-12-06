@@ -26,8 +26,12 @@ import {
   type HoldoutLockStatus,
 } from './HoldoutSeal.js';
 
+/** Repository-standard pair symbol convention (matches MockMarketDataProvider.ts:50 & event-schema/base.ts:24). */
+export const DEFAULT_KLINE_INSTRUMENT = 'BTC/USDT' as const;
+
 export interface ExchangeKlineCsvAdapterOptions {
-  readonly instrument: string;
+  /** Standardized instrument pair symbol (default: 'BTC/USDT' per repository convention). */
+  readonly instrument?: string;
   readonly interval?: string;
   readonly intervalUs?: number;
   readonly providerName?: string;
@@ -39,6 +43,11 @@ export interface ExchangeKlineCsvAdapterOptions {
   readonly maxCloseTimeMismatchFraction?: number;
   /** Threshold for extreme per-bar |log_return| reporting (default: 0.05 = 5%) */
   readonly extremeReturnThreshold?: number;
+  /** Optional stream factory override (defaults to `fs.createReadStream`; primarily for zero-byte read audit spies). */
+  readonly readStreamFactory?: (
+    filePath: string,
+    options?: { highWaterMark?: number },
+  ) => fs.ReadStream;
 }
 
 export interface ExchangeKlineLoadResult {
@@ -130,9 +139,13 @@ export class ExchangeKlineCsvAdapter {
   private readonly holdoutLockPath?: string;
   private readonly maxCloseTimeMismatchFraction: number;
   private readonly extremeReturnThreshold: number;
+  private readonly readStreamFactory: (
+    filePath: string,
+    options?: { highWaterMark?: number },
+  ) => fs.ReadStream;
 
-  constructor(options: ExchangeKlineCsvAdapterOptions) {
-    this.instrument = options.instrument;
+  constructor(options: ExchangeKlineCsvAdapterOptions = {}) {
+    this.instrument = options.instrument ?? DEFAULT_KLINE_INSTRUMENT;
     this.interval = options.interval ?? '1m';
     const resolvedUs = options.intervalUs ?? DEFAULT_INTERVAL_US_MAP[this.interval];
     if (!resolvedUs || !Number.isSafeInteger(resolvedUs) || resolvedUs <= 0 || resolvedUs % 1000 !== 0) {
@@ -146,6 +159,7 @@ export class ExchangeKlineCsvAdapter {
     this.holdoutLockPath = options.holdoutLockPath;
     this.maxCloseTimeMismatchFraction = options.maxCloseTimeMismatchFraction ?? 0.01;
     this.extremeReturnThreshold = options.extremeReturnThreshold ?? 0.05;
+    this.readStreamFactory = options.readStreamFactory ?? fs.createReadStream;
   }
 
   /**
@@ -422,7 +436,7 @@ export class ExchangeKlineCsvAdapter {
 
     const decoder = new StringDecoder('utf8');
     let remainder = '';
-    const stream = fs.createReadStream(filePath, { highWaterMark: 256 * 1024 });
+    const stream = this.readStreamFactory(filePath, { highWaterMark: 256 * 1024 });
 
     for await (const chunk of stream) {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
