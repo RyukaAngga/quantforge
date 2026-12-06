@@ -26,16 +26,21 @@ export function resolveResearchCostConfig(
 }
 
 /**
- * R2: Single shared executable round-trip net return function (D2, D3, R2).
+ * R2 / E4: Single shared executable round-trip net return function (D2, D3, R2, E4).
  *
- * Computes effective entry and exit fill prices with per-leg slippage (including explicit
- * candle-level latency_slippage_bps) and charges fees on fill prices (unit notional V_target = 1):
- *   LONG:  P_in = baseEntry * (1 + s), P_out = baseExit * (1 - s), gross = (P_out - P_in) / P_in
- *   SHORT: P_in = baseEntry * (1 - s), P_out = baseExit * (1 + s), gross = (P_in - P_out) / P_in
- *   entry_fee_rate = c_fee
- *   exit_fee_rate  = (P_out / P_in) * c_fee
- *   net_return_exact = gross - entry_fee_rate - exit_fee_rate
- *   log_gross_return = direction === 'LONG' ? ln(baseExit / baseEntry) : -ln(baseExit / baseEntry)
+ * CONTRACT:
+ *  - `gross_return` is the simple gross return computed on FILL prices (`entry_fill_price`,
+ *    `exit_fill_price`) and serves as the basis for `net_return_exact` and binary meta-label M_t.
+ *  - `log_gross_return` is the directional log return computed on BASE prices (`baseEntry`,
+ *    `baseExit`, prior to slippage) and serves as the continuous regression target for Ridge.
+ *  - Fees are charged on fill prices (unit notional V_target = 1):
+ *      LONG:  P_in = baseEntry * (1 + s), P_out = baseExit * (1 - s), gross = (P_out - P_in) / P_in
+ *      SHORT: P_in = baseEntry * (1 - s), P_out = baseExit * (1 + s), gross = (P_in - P_out) / P_in
+ *      entry_fee_rate = c_fee
+ *      exit_fee_rate  = (P_out / P_in) * c_fee
+ *      net_return_exact = gross - entry_fee_rate - exit_fee_rate
+ *  - Strict input/output validation (E4): throws on invalid direction, non-finite or negative sigma_i,
+ *    or any non-finite intermediate/output value (ZERO silent fallback to 0 or null).
  *
  * Designed to be imported directly by Phase 6 paper execution when consolidated.
  */
@@ -46,11 +51,28 @@ export function computeExecutableNetReturn(
   costConfig?: Partial<ResearchCostConfig>,
   sigma_i?: number,
 ): ExecutableNetReturnResult {
-  if (!Number.isFinite(baseEntry) || baseEntry <= 0) {
-    throw new Error(`INVALID_BASE_ENTRY_PRICE: expected finite positive number (received: ${baseEntry})`);
+  if (direction !== 'LONG' && direction !== 'SHORT') {
+    throw new Error(
+      `INVALID_DIRECTION: expected 'LONG' | 'SHORT' (received: ${String(direction)})`,
+    );
   }
-  if (!Number.isFinite(baseExit) || baseExit <= 0) {
-    throw new Error(`INVALID_BASE_EXIT_PRICE: expected finite positive number (received: ${baseExit})`);
+  if (typeof baseEntry !== 'number' || !Number.isFinite(baseEntry) || baseEntry <= 0) {
+    throw new Error(
+      `INVALID_BASE_ENTRY_PRICE: expected finite positive number (received: ${String(baseEntry)})`,
+    );
+  }
+  if (typeof baseExit !== 'number' || !Number.isFinite(baseExit) || baseExit <= 0) {
+    throw new Error(
+      `INVALID_BASE_EXIT_PRICE: expected finite positive number (received: ${String(baseExit)})`,
+    );
+  }
+  if (
+    sigma_i !== undefined &&
+    (typeof sigma_i !== 'number' || !Number.isFinite(sigma_i) || sigma_i < 0)
+  ) {
+    throw new Error(
+      `INVALID_SIGMA_INPUT: expected finite non-negative number when provided (received: ${String(sigma_i)})`,
+    );
   }
 
   const resolved = resolveResearchCostConfig(costConfig);
@@ -66,7 +88,7 @@ export function computeExecutableNetReturn(
 
   if (!Number.isFinite(entryFill) || entryFill <= 0 || !Number.isFinite(exitFill) || exitFill <= 0) {
     throw new Error(
-      `INVALID_FILL_PRICE: non-positive fill price computed (entry=${entryFill}, exit=${exitFill})`,
+      `INVALID_FILL_PRICE: non-positive or non-finite fill price computed (entry=${entryFill}, exit=${exitFill})`,
     );
   }
 
@@ -81,6 +103,18 @@ export function computeExecutableNetReturn(
 
   const logRatio = Math.log(baseExit / baseEntry);
   const logGrossReturn = direction === 'LONG' ? logRatio : -logRatio;
+
+  if (
+    !Number.isFinite(entryFeeRate) ||
+    !Number.isFinite(exitFeeRate) ||
+    !Number.isFinite(grossReturn) ||
+    !Number.isFinite(netReturnExact) ||
+    !Number.isFinite(logGrossReturn)
+  ) {
+    throw new Error(
+      `NON_FINITE_COMPUTATION_ERROR: computed non-finite executable return (gross=${grossReturn}, net=${netReturnExact}, log=${logGrossReturn})`,
+    );
+  }
 
   return {
     entry_fill_price: entryFill,

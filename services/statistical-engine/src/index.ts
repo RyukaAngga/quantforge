@@ -15,6 +15,7 @@ export type {
   CostAccountingMode,
   LabelPricingMode,
   MetaDatasetExclusionReason,
+  UnpredictedReason,
   EvaluationScope,
   ResearchCostConfig,
   ResolvedResearchCostConfig,
@@ -72,6 +73,8 @@ export {
   ExpandingWalkForward,
   DEFAULT_MIN_TRAIN_SAMPLES,
   FOLD_SCHEMA_VERSION,
+  FEATURE_INVALID_EXCLUSION_REASONS,
+  hasValidFeatures,
 } from './validation/ExpandingWalkForward.js';
 export { ModelEvaluator } from './evaluation/ModelEvaluator.js';
 export { ModelLineage, MODEL_ID_SCHEMA_VERSION } from './lineage/ModelLineage.js';

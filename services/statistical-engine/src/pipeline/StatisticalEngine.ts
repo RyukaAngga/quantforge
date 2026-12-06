@@ -15,17 +15,18 @@ import type {
   ExpandingWalkForwardResult,
   EvaluatedFoldResult,
   FoldManifestEntry,
+  UnpredictedReason,
 } from '../types.js';
 
 import { StatisticalEngineConfig } from '../config/StatisticalEngineConfig.js';
 import { MetaLabelCandidateBuilder } from '../candidates/MetaLabelCandidateBuilder.js';
-import { MetaFeatureBuilder } from '../features/MetaFeatureBuilder.js';
+import { MetaFeatureBuilder, CANONICAL_FEATURE_NAMES } from '../features/MetaFeatureBuilder.js';
 import { MetaLabelBuilder } from '../labels/MetaLabelBuilder.js';
 import { ResearchCostModel } from '../cost/ResearchCostModel.js';
 import { LogisticMetaModel } from '../models/LogisticMetaModel.js';
 import { RidgeReturnModel } from '../models/RidgeReturnModel.js';
 import { PurgedWalkForward } from '../validation/PurgedWalkForward.js';
-import { ExpandingWalkForward } from '../validation/ExpandingWalkForward.js';
+import { ExpandingWalkForward, hasValidFeatures } from '../validation/ExpandingWalkForward.js';
 import { ModelEvaluator } from '../evaluation/ModelEvaluator.js';
 import { ModelLineage, MODEL_ID_SCHEMA_VERSION } from '../lineage/ModelLineage.js';
 import { buildFoldManifest } from '../lineage/FoldManifest.js';
@@ -156,7 +157,7 @@ export class StatisticalEngine {
       label_mode: walkForwardConfig?.label_mode ?? this.config.label_mode,
     });
 
-    // Deterministically filter and sort samples for (direction, horizon)
+    // Deterministically filter, enforce unique candidate_id within (direction, horizon) (E2), and sort
     const filtered = samples
       .filter((s) => s.direction === direction && s.horizon === horizon)
       .sort((a, b) => {
@@ -166,13 +167,39 @@ export class StatisticalEngine {
         return compareIdentifier(a.candidate_id, b.candidate_id);
       });
 
+    const seenCandidateIds = new Set<string>();
+    for (const s of filtered) {
+      if (seenCandidateIds.has(s.candidate_id)) {
+        throw new Error(
+          `DUPLICATE_CANDIDATE_ID: duplicate candidate_id "${s.candidate_id}" within (${direction}, H=${horizon})`,
+        );
+      }
+      seenCandidateIds.add(s.candidate_id);
+    }
+
     const rawFolds = wf.generateFolds(filtered, candles.length, horizon);
     const firstValStart = wf.getFirstValStartCandleIndex();
+    const lastValEnd =
+      rawFolds.length > 0 ? rawFolds[rawFolds.length - 1].val_end_candle_index : -1;
 
-    const unpredicted_candidate_ids: string[] = [];
+    const unpredictedReasonsMap: Record<string, UnpredictedReason> = {};
+    const markUnpredicted = (candidateId: string, reason: UnpredictedReason): void => {
+      if (Object.prototype.hasOwnProperty.call(unpredictedReasonsMap, candidateId)) {
+        throw new Error(
+          `COVERAGE_INVARIANT_VIOLATION: candidate_id "${candidateId}" assigned multiple unpredicted reasons`,
+        );
+      }
+      unpredictedReasonsMap[candidateId] = reason;
+    };
+
+    // Priority 1, 2, 3 (E2): candidates outside any generated fold window
     for (const s of filtered) {
       if (s.candidate_candle_index < firstValStart) {
-        unpredicted_candidate_ids.push(s.candidate_id);
+        markUnpredicted(s.candidate_id, 'INITIAL_TRAIN_WINDOW');
+      } else if (rawFolds.length === 0) {
+        markUnpredicted(s.candidate_id, 'NO_FOLDS');
+      } else if (s.candidate_candle_index > lastValEnd) {
+        markUnpredicted(s.candidate_id, 'AFTER_LAST_FOLD');
       }
     }
 
@@ -206,12 +233,17 @@ export class StatisticalEngine {
       };
 
       if (fold.status === 'SKIPPED') {
+        // Priority 4 (E2): candidate in SKIPPED fold val window
         for (const vIdx of fold.val_indices) {
-          unpredicted_candidate_ids.push(filtered[vIdx].candidate_id);
+          markUnpredicted(filtered[vIdx].candidate_id, 'FOLD_SKIPPED');
         }
 
         evaluatedFolds.push({
           ...fold,
+          n_predictions: 0,
+          n_labeled: 0,
+          classification_metrics: this._evaluateClassificationStrict([], []),
+          regression_metrics: this._evaluateRegressionStrict([], []),
           logistic_weights: null,
           ridge_weights: null,
           logistic_lineage: null,
@@ -235,7 +267,7 @@ export class StatisticalEngine {
       const trainSamples = fold.train_indices.map((idx) => filtered[idx]);
       const valSamples = fold.val_indices.map((idx) => filtered[idx]);
 
-      const X_train = this._buildFeatureMatrix(trainSamples);
+      const X_train = this._buildStrictFeatureMatrix(trainSamples);
       const y_bin_train = trainSamples.map((s) => s.binary_meta_label as number);
       const y_cont_train = trainSamples.map((s) => s.continuous_target as number);
 
@@ -300,13 +332,28 @@ export class StatisticalEngine {
         created_at_us,
       );
 
-      if (valSamples.length > 0) {
-        const X_val = this._buildFeatureMatrix(valSamples);
+      // Priority 5 (E2 / E3): split valSamples into valid-feature vs invalid-feature
+      const validValSamples: DatasetSample[] = [];
+      for (const s of valSamples) {
+        if (!hasValidFeatures(s)) {
+          markUnpredicted(s.candidate_id, 'INVALID_FEATURES');
+        } else {
+          validValSamples.push(s);
+        }
+      }
+
+      const foldLogProbs: number[] = [];
+      const foldLogActuals: number[] = [];
+      const foldRidgePreds: number[] = [];
+      const foldRidgeActuals: number[] = [];
+
+      if (validValSamples.length > 0) {
+        const X_val = this._buildStrictFeatureMatrix(validValSamples);
         const valProbs = logisticModel.predict(X_val);
         const valReturns = ridgeModel.predict(X_val);
 
-        for (let k = 0; k < valSamples.length; k++) {
-          const s = valSamples[k];
+        for (let k = 0; k < validValSamples.length; k++) {
+          const s = validValSamples[k];
           logistic_predictions.push({
             candidate_id: s.candidate_id,
             direction: s.direction,
@@ -327,11 +374,28 @@ export class StatisticalEngine {
             fold_index: fold.fold_index,
             model_id: ridgeLineage.model_id,
           });
+
+          if (s.binary_meta_label !== null) {
+            foldLogProbs.push(valProbs[k]);
+            foldLogActuals.push(s.binary_meta_label);
+          }
+          if (s.continuous_target !== null) {
+            foldRidgePreds.push(valReturns[k]);
+            foldRidgeActuals.push(s.continuous_target);
+          }
         }
       }
 
+      // E5: Per-fold metrics computed strictly from this fold's labeled predictions
+      const foldClassMetrics = this._evaluateClassificationStrict(foldLogProbs, foldLogActuals);
+      const foldRegMetrics = this._evaluateRegressionStrict(foldRidgePreds, foldRidgeActuals);
+
       evaluatedFolds.push({
         ...fold,
+        n_predictions: validValSamples.length,
+        n_labeled: foldLogActuals.length,
+        classification_metrics: foldClassMetrics,
+        regression_metrics: foldRegMetrics,
         logistic_weights: logisticModel.getWeights(),
         ridge_weights: ridgeModel.getWeights(),
         logistic_lineage: logisticLineage,
@@ -347,21 +411,19 @@ export class StatisticalEngine {
         ridge_model_id: ridgeLineage.model_id,
         window,
         training_sample_count: trainSamples.length,
-        val_sample_count: valSamples.length,
+        val_sample_count: validValSamples.length,
       });
     }
 
-    // Track any trailing samples past the last complete fold window as unpredicted
-    if (rawFolds.length > 0) {
-      const lastValEnd = rawFolds[rawFolds.length - 1].val_end_candle_index;
-      for (const s of filtered) {
-        if (s.candidate_candle_index > lastValEnd) {
-          unpredicted_candidate_ids.push(s.candidate_id);
-        }
+    // Deterministic unpredicted_candidate_ids ordered identically to filtered
+    const unpredicted_candidate_ids: string[] = [];
+    for (const s of filtered) {
+      if (Object.prototype.hasOwnProperty.call(unpredictedReasonsMap, s.candidate_id)) {
+        unpredicted_candidate_ids.push(s.candidate_id);
       }
     }
 
-    // Exclude tail unlabeled predictions (actual === null) from evaluation metrics
+    // E5: Combined metrics computed strictly from ALL combined labeled OOS predictions (NOT averaged per fold)
     const labeledLogProbs: number[] = [];
     const labeledLogActuals: number[] = [];
     for (const p of logistic_predictions) {
@@ -380,11 +442,11 @@ export class StatisticalEngine {
       }
     }
 
-    const classification_metrics = ModelEvaluator.evaluateClassification(
+    const classification_metrics = this._evaluateClassificationStrict(
       labeledLogProbs,
       labeledLogActuals,
     );
-    const regression_metrics = ModelEvaluator.evaluateRegression(
+    const regression_metrics = this._evaluateRegressionStrict(
       labeledRidgePreds,
       labeledRidgeActuals,
     );
@@ -400,16 +462,21 @@ export class StatisticalEngine {
       folds: manifestEntries,
     });
 
+    const evaluated_fold_count = evaluatedFolds.filter((f) => f.status === 'EVALUATED').length;
+
     return {
       evaluation_scope: 'OUT_OF_SAMPLE_WALK_FORWARD',
       direction,
       horizon,
       dataset_identity,
+      fold_count: rawFolds.length,
+      evaluated_fold_count,
       manifest,
       folds: evaluatedFolds,
       logistic_predictions,
       ridge_predictions,
       unpredicted_candidate_ids,
+      unpredicted_reasons: Object.freeze({ ...unpredictedReasonsMap }),
       classification_metrics,
       regression_metrics,
     };
@@ -547,6 +614,163 @@ export class StatisticalEngine {
     );
 
     return { evaluation_scope: 'IN_SAMPLE_LEGACY', model, metrics, predictions, lineage };
+  }
+
+  /**
+   * E3: Strict canonical feature matrix construction with ZERO silent 0.0 coercion.
+   * Throws INVALID_FEATURE_VALUE if any of the 23 canonical features is missing or non-finite.
+   */
+  private _buildStrictFeatureMatrix(samples: readonly DatasetSample[]): number[][] {
+    const P = CANONICAL_FEATURE_NAMES.length;
+    const matrix: number[][] = new Array(samples.length);
+
+    for (let i = 0; i < samples.length; i++) {
+      const s = samples[i];
+      if (!hasValidFeatures(s)) {
+        throw new Error(
+          `INVALID_FEATURE_VALUE: sample "${s.candidate_id}" failed hasValidFeatures() predicate`,
+        );
+      }
+      const row = new Array<number>(P);
+      for (let j = 0; j < P; j++) {
+        const name = CANONICAL_FEATURE_NAMES[j];
+        const val = s.features[name];
+        if (typeof val !== 'number' || !Number.isFinite(val)) {
+          throw new Error(
+            `INVALID_FEATURE_VALUE: sample "${s.candidate_id}" feature "${name}" is non-finite (${String(val)})`,
+          );
+        }
+        row[j] = val;
+      }
+      matrix[i] = row;
+    }
+
+    return matrix;
+  }
+
+  /**
+   * E5: Strict classification metric evaluator.
+   *
+   * Mathematical null semantics:
+   *  - n_labeled === 0: all metrics null (sample_count = 0).
+   *  - roc_auc: null iff single-class (pos === 0 || pos === N), otherwise MUST be finite.
+   *  - pr_auc: null iff no positives (pos === 0), otherwise MUST be finite.
+   *  - log_loss, brier_score, positive_rate: MUST be finite whenever n_labeled > 0.
+   * Throws NON_FINITE_METRIC_INPUT / NON_FINITE_METRIC_OUTPUT on numerical failure (no silent null).
+   */
+  private _evaluateClassificationStrict(
+    predictions: number[],
+    actuals: number[],
+  ): ClassificationMetrics {
+    if (predictions.length !== actuals.length) {
+      throw new Error(
+        `METRIC_LENGTH_MISMATCH: predictions (${predictions.length}) !== actuals (${actuals.length})`,
+      );
+    }
+    const N = predictions.length;
+    for (let i = 0; i < N; i++) {
+      if (!Number.isFinite(predictions[i]) || !Number.isFinite(actuals[i])) {
+        throw new Error(
+          `NON_FINITE_METRIC_INPUT: non-finite classification input at index ${i}`,
+        );
+      }
+    }
+
+    const metrics = ModelEvaluator.evaluateClassification(predictions, actuals);
+    if (N === 0) {
+      return metrics;
+    }
+
+    const posCount = actuals.reduce((acc, y) => acc + (y === 1 ? 1 : 0), 0);
+    const expectRoc = posCount > 0 && posCount < N;
+    const expectPr = posCount > 0;
+
+    const assertFiniteMetric = (name: string, val: number | null): void => {
+      if (typeof val !== 'number' || !Number.isFinite(val)) {
+        throw new Error(
+          `NON_FINITE_METRIC_OUTPUT: classification metric "${name}" must be finite (received: ${String(val)})`,
+        );
+      }
+    };
+
+    assertFiniteMetric('log_loss', metrics.log_loss);
+    assertFiniteMetric('brier_score', metrics.brier_score);
+    assertFiniteMetric('positive_rate', metrics.positive_rate);
+    if (expectRoc) assertFiniteMetric('roc_auc', metrics.roc_auc);
+    if (expectPr) assertFiniteMetric('pr_auc', metrics.pr_auc);
+
+    return metrics;
+  }
+
+  /**
+   * E5: Strict regression metric evaluator.
+   *
+   * Mathematical null semantics:
+   *  - n_labeled === 0: all metrics null (sample_count = 0).
+   *  - r2: null iff actual variance is zero (sst <= 1e-12), otherwise MUST be finite.
+   *  - correlation: null iff actual variance or prediction variance is zero (den <= 1e-12),
+   *    otherwise MUST be finite.
+   *  - mae, rmse, sign_agreement: MUST be finite whenever n_labeled > 0.
+   * Throws NON_FINITE_METRIC_INPUT / NON_FINITE_METRIC_OUTPUT on numerical failure (no silent null).
+   */
+  private _evaluateRegressionStrict(
+    predictions: number[],
+    actuals: number[],
+  ): RegressionMetrics {
+    if (predictions.length !== actuals.length) {
+      throw new Error(
+        `METRIC_LENGTH_MISMATCH: predictions (${predictions.length}) !== actuals (${actuals.length})`,
+      );
+    }
+    const N = predictions.length;
+    for (let i = 0; i < N; i++) {
+      if (!Number.isFinite(predictions[i]) || !Number.isFinite(actuals[i])) {
+        throw new Error(
+          `NON_FINITE_METRIC_INPUT: non-finite regression input at index ${i}`,
+        );
+      }
+    }
+
+    const raw = ModelEvaluator.evaluateRegression(predictions, actuals);
+    if (N === 0) {
+      return raw;
+    }
+
+    const meanY = actuals.reduce((a, b) => a + b, 0) / N;
+    const meanYHat = predictions.reduce((a, b) => a + b, 0) / N;
+    let sst = 0;
+    let denYHat = 0;
+    for (let i = 0; i < N; i++) {
+      const dy = actuals[i] - meanY;
+      const dyHat = predictions[i] - meanYHat;
+      sst += dy * dy;
+      denYHat += dyHat * dyHat;
+    }
+
+    const hasActualVar = sst > 1e-12;
+    const hasCorrDen = Math.sqrt(sst * denYHat) > 1e-12;
+    const r2 = hasActualVar ? raw.r2 : null;
+    const correlation = hasCorrDen ? raw.correlation : null;
+
+    const assertFiniteMetric = (name: string, val: number | null): void => {
+      if (typeof val !== 'number' || !Number.isFinite(val)) {
+        throw new Error(
+          `NON_FINITE_METRIC_OUTPUT: regression metric "${name}" must be finite (received: ${String(val)})`,
+        );
+      }
+    };
+
+    assertFiniteMetric('mae', raw.mae);
+    assertFiniteMetric('rmse', raw.rmse);
+    assertFiniteMetric('sign_agreement', raw.sign_agreement);
+    if (hasActualVar) assertFiniteMetric('r2', r2);
+    if (hasCorrDen) assertFiniteMetric('correlation', correlation);
+
+    return {
+      ...raw,
+      r2,
+      correlation,
+    };
   }
 
   private _buildFeatureMatrix(samples: readonly DatasetSample[]): number[][] {

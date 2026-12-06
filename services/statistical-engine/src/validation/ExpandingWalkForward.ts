@@ -16,6 +16,49 @@ export const DEFAULT_MIN_TRAIN_SAMPLES = 10 * CANONICAL_FEATURE_NAMES.length;
 export const FOLD_SCHEMA_VERSION = 'ewf-v1.0.0' as const;
 
 /**
+ * E3: Exclusion reasons that invalidate a sample's feature vector (distinct from label absence).
+ */
+export const FEATURE_INVALID_EXCLUSION_REASONS: ReadonlySet<string> = new Set<string>([
+  'WARMUP',
+  'INSUFFICIENT_HISTORY',
+  'INVALID_FEATURE',
+  'INCONSISTENT_VOLUME',
+]);
+
+/**
+ * E3: Explicit feature-validity predicate separating feature validity from label availability.
+ *
+ * Returns true iff:
+ *  1. sample.exclusion_reason is NOT one of WARMUP / INSUFFICIENT_HISTORY / INVALID_FEATURE / INCONSISTENT_VOLUME.
+ *  2. All 23 CANONICAL_FEATURE_NAMES exist as own properties on sample.features and are finite numbers.
+ *
+ * Never coerces missing, NaN, or ±Infinity values to 0.
+ */
+export function hasValidFeatures(sample: DatasetSample): boolean {
+  if (
+    sample.exclusion_reason !== null &&
+    FEATURE_INVALID_EXCLUSION_REASONS.has(sample.exclusion_reason)
+  ) {
+    return false;
+  }
+  const features = sample.features;
+  if (features === null || typeof features !== 'object') {
+    return false;
+  }
+  for (let j = 0; j < CANONICAL_FEATURE_NAMES.length; j++) {
+    const name = CANONICAL_FEATURE_NAMES[j];
+    if (!Object.prototype.hasOwnProperty.call(features, name)) {
+      return false;
+    }
+    const val = features[name];
+    if (typeof val !== 'number' || !Number.isFinite(val)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
  * ExpandingWalkForward — Phase 5.1 One-Way Chronological Expanding Walk-Forward Splitter.
  *
  * CONTRACT (D1, D4, R1):
@@ -135,8 +178,13 @@ export class ExpandingWalkForward {
           // Include all validation-window candidates (tail candidates without labels are still predicted OOS)
           val_indices.push(idx);
         } else if (cIdx >= trainStart && cIdx <= trainEnd) {
-          // Training accepts only valid ML-ready samples strictly before val_start - purge
-          if (s.is_ml_ready) {
+          // Training requires BOTH valid features (E3) AND available target labels
+          if (
+            s.is_ml_ready &&
+            hasValidFeatures(s) &&
+            s.binary_meta_label !== null &&
+            s.continuous_target !== null
+          ) {
             train_indices.push(idx);
           }
         } else if (cIdx > trainEnd && cIdx < entry.val_start_candle_index) {

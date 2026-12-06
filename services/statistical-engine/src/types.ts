@@ -33,14 +33,34 @@ export type CostAccountingMode = 'ROUND_TRIP' | 'LEGACY_ONE_WAY';
 export type LabelPricingMode = 'EXECUTABLE_OPEN' | 'LEGACY_CLOSE';
 
 /**
- * R3: Exclusion reasons for MetaLabel / DatasetSample.
- * Adds explicit 'DATA_GAP' for non-contiguous candle spans i -> i+1+H.
+ * R3 / E3: Exclusion reasons for MetaLabel / DatasetSample.
+ * Distinguishes label-absence reasons ('MISSING_TARGET', 'DATA_GAP', 'INVALID_PRICE')
+ * from feature-invalidity reasons ('WARMUP', 'INSUFFICIENT_HISTORY', 'INVALID_FEATURE', 'INCONSISTENT_VOLUME').
  */
 export type MetaDatasetExclusionReason =
   | null
   | 'MISSING_TARGET'
   | 'DATA_GAP'
-  | 'INVALID_PRICE';
+  | 'INVALID_PRICE'
+  | 'WARMUP'
+  | 'INSUFFICIENT_HISTORY'
+  | 'INVALID_FEATURE'
+  | 'INCONSISTENT_VOLUME';
+
+/**
+ * E2: Terminal unpredicted reason with strict priority (1..5):
+ *  1. cIdx < first_val_start                            -> INITIAL_TRAIN_WINDOW
+ *  2. rawFolds.length === 0                             -> NO_FOLDS
+ *  3. cIdx > last_val_end                               -> AFTER_LAST_FOLD
+ *  4. inside val window of SKIPPED fold                 -> FOLD_SKIPPED
+ *  5. inside val window of EVALUATED fold & !validFeat  -> INVALID_FEATURES
+ */
+export type UnpredictedReason =
+  | 'INITIAL_TRAIN_WINDOW'
+  | 'NO_FOLDS'
+  | 'AFTER_LAST_FOLD'
+  | 'FOLD_SKIPPED'
+  | 'INVALID_FEATURES';
 
 /**
  * C7: Explicit evaluation scope tagging separating legacy in-sample vs OOS walk-forward.
@@ -362,6 +382,10 @@ export interface FoldModelValidityVerifier {
 }
 
 export interface EvaluatedFoldResult extends ExpandingFold {
+  readonly n_predictions: number;
+  readonly n_labeled: number;
+  readonly classification_metrics: ClassificationMetrics;
+  readonly regression_metrics: RegressionMetrics;
   readonly logistic_weights: { beta0: number; beta: number[] } | null;
   readonly ridge_weights: { beta0: number; beta: number[] } | null;
   readonly logistic_lineage: ModelLineageMetadata | null;
@@ -373,6 +397,8 @@ export interface ExpandingWalkForwardResult {
   readonly direction: HypothesisDirection;
   readonly horizon: TargetHorizon;
   readonly dataset_identity: string;
+  readonly fold_count: number;
+  readonly evaluated_fold_count: number;
   readonly manifest: FoldManifest;
   readonly folds: readonly EvaluatedFoldResult[];
   readonly logistic_predictions: readonly (LogisticPrediction & {
@@ -384,6 +410,7 @@ export interface ExpandingWalkForwardResult {
     readonly model_id: string;
   })[];
   readonly unpredicted_candidate_ids: readonly string[];
+  readonly unpredicted_reasons: Readonly<Record<string, UnpredictedReason>>;
   readonly classification_metrics: ClassificationMetrics;
   readonly regression_metrics: RegressionMetrics;
 }
