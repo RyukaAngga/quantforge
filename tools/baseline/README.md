@@ -8,10 +8,10 @@ Use the zero-dependency Git-tag-based verifier tracked in this repository:
 node tools/baseline/verify-against-tag.mjs [--tag <tag-name>]
 ```
 
-- **Default tag:** `phase4.1-accepted` (pinned to commit `be43d9d6849bec40aaedb6c18340882d5b2999da`; prior `phase5.1-accepted` pinned to `69adcaf6cb2c3e543d64b76bd855343d79ad7b0b`).
+- **Default tag:** `phase5.2a-accepted` (pinned to commit `5406fe17eb1c9ebbb172946cca3494766c1600c7`; prior `phase4.1-accepted` pinned to `be43d9d6849bec40aaedb6c18340882d5b2999da`, `phase5.1-accepted` pinned to `69adcaf6cb2c3e543d64b76bd855343d79ad7b0b`).
 - **What it checks:**
   1. Target Git tag exists and resolves to a commit.
-  2. For pinned baseline tags (`phase5.1-accepted`, `baseline-m1-phase5.0`), the resolved commit matches the embedded SHA-1 (detects moved/re-pointed tags such as `git tag -f`).
+  2. For pinned baseline tags (`phase5.2a-accepted`, `phase4.1-accepted`, `phase5.1-accepted`, `baseline-m1-phase5.0`), the resolved commit matches the embedded SHA-1 (detects moved/re-pointed tags such as `git tag -f`).
   3. `git diff --name-status --no-renames <tag-commit> -- <protected roots & files>` is empty.
   4. `git ls-files --others --exclude-standard -- <protected roots & files>` is empty (no untracked files inside protected roots).
 - **Line-ending resilience:** Combined with root `.gitattributes` (`* text=auto eol=lf`), verification compares normalized Git tree content across Windows, Linux, and macOS without false positives from `core.autocrlf`.
