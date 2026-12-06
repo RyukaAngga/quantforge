@@ -8,7 +8,7 @@ Use the zero-dependency Git-tag-based verifier tracked in this repository:
 node tools/baseline/verify-against-tag.mjs [--tag <tag-name>]
 ```
 
-- **Default tag:** `phase5.1-accepted` (pinned to commit `69adcaf6cb2c3e543d64b76bd855343d79ad7b0b`).
+- **Default tag:** `phase4.1-accepted` (pinned to commit `be43d9d6849bec40aaedb6c18340882d5b2999da`; prior `phase5.1-accepted` pinned to `69adcaf6cb2c3e543d64b76bd855343d79ad7b0b`).
 - **What it checks:**
   1. Target Git tag exists and resolves to a commit.
   2. For pinned baseline tags (`phase5.1-accepted`, `baseline-m1-phase5.0`), the resolved commit matches the embedded SHA-1 (detects moved/re-pointed tags such as `git tag -f`).
