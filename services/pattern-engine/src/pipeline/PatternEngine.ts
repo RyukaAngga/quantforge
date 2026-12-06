@@ -1,5 +1,5 @@
 import type { CanonicalCandleEvent } from '@quantforge/event-schema';
-import type { SymbolToken, PatternMatchEvent } from '../types.js';
+import type { SymbolToken, PatternMatchEvent, PatternDefinition } from '../types.js';
 import type { PatternEngineConfig } from '../config/PatternEngineConfig.js';
 import { PastOnlySymbolizer } from '../symbolizer/PastOnlySymbolizer.js';
 import { KMPMatcher } from '../matcher/KMPMatcher.js';
@@ -38,6 +38,13 @@ export class PatternEngine {
   private readonly matcher: KMPMatcher;
   private readonly library: PatternLibrary;
 
+  /**
+   * Phase 4.1: Immutable pattern definitions cached in exact PatternLibrary.getAllPatterns()
+   * order (`pattern_id.localeCompare`) alongside max pattern length for O(1)-suffix incremental matching.
+   */
+  private readonly sortedPatterns: readonly PatternDefinition[];
+  private readonly maxPatternLength: number;
+
   /** Accumulated SymbolToken sequence for the current instrument/interval. */
   private tokens: SymbolToken[] = [];
 
@@ -50,6 +57,12 @@ export class PatternEngine {
     this.symbolizer = new PastOnlySymbolizer(config);
     this.matcher = new KMPMatcher();
     this.library = new PatternLibrary(config);
+    this.sortedPatterns = this.library.getAllPatterns();
+    let maxLen = 0;
+    for (const p of this.sortedPatterns) {
+      if (p.length > maxLen) maxLen = p.length;
+    }
+    this.maxPatternLength = maxLen;
   }
 
   /**
@@ -135,13 +148,78 @@ export class PatternEngine {
    */
   private _detectMatches(onlyNewlyCompleted = true): PatternMatchEvent[] {
     const results: PatternMatchEvent[] = [];
-    const patterns = this.library.getAllPatterns();
+    const patterns = this.sortedPatterns;
 
     if (patterns.length === 0 || this.tokens.length === 0) return results;
 
     const latestIdx = this.tokens.length - 1;
 
-    // Split tokens into contiguous segments at null boundaries
+    // Phase 4.1 bit-identical O(sum |P|) incremental fast path for streaming mode:
+    // A match inside the maximal contiguous non-null segment ending at `latestIdx`
+    // has `globalEnd === latestIdx` iff (1) tokens[latestIdx].symbol !== null,
+    // (2) there is no null token in [latestIdx - patDef.length + 1 .. latestIdx], and
+    // (3) every symbol in that suffix matches patDef.pattern[0 .. patDef.length - 1].
+    // Iterating `this.sortedPatterns` preserves the exact output order of full-segment scan.
+    if (onlyNewlyCompleted) {
+      if (this.tokens[latestIdx].symbol === null) return results;
+
+      const minCheckIdx = Math.max(0, latestIdx - this.maxPatternLength + 1);
+      let suffixLen = 1;
+      for (let idx = latestIdx - 1; idx >= minCheckIdx; idx--) {
+        if (this.tokens[idx].symbol === null) break;
+        suffixLen++;
+      }
+
+      const endToken = this.tokens[latestIdx];
+      const libVersion = this.library.version;
+      const cfgHash = this.config.configHash;
+
+      for (let p = 0; p < patterns.length; p++) {
+        const patDef = patterns[p];
+        const patLen = patDef.length;
+        if (patLen > suffixLen) continue;
+
+        const globalStart = latestIdx - patLen + 1;
+        const patStr = patDef.pattern;
+        let matched = true;
+        for (let m = 0; m < patLen; m++) {
+          if (this.tokens[globalStart + m].symbol !== patStr[m]) {
+            matched = false;
+            break;
+          }
+        }
+        if (!matched) continue;
+
+        const startToken = this.tokens[globalStart];
+        const source_event_ids: string[] = [];
+        for (let gi = globalStart; gi <= latestIdx; gi++) {
+          source_event_ids.push(...this.tokens[gi].source_event_ids);
+        }
+
+        const instrument = startToken.instrument;
+        const interval = startToken.interval;
+        const match_id = `pm_${patDef.pattern_id}_${instrument}_${interval}_${startToken.timestamp_us}`;
+
+        results.push({
+          match_id,
+          pattern_id: patDef.pattern_id,
+          pattern: patStr,
+          match_start_index: globalStart,
+          match_end_index: latestIdx,
+          match_start_timestamp_us: startToken.timestamp_us,
+          match_end_timestamp_us: endToken.timestamp_us,
+          instrument,
+          interval,
+          source_event_ids,
+          pattern_library_version: libVersion,
+          config_hash: cfgHash,
+        });
+      }
+
+      return results;
+    }
+
+    // Full-history scan path (onlyNewlyCompleted === false): identical null-boundary KMP scan
     const segments = this._splitAtNullBoundaries(this.tokens);
 
     for (const segment of segments) {
@@ -156,11 +234,6 @@ export class PatternEngine {
         for (const localIdx of matchIndices) {
           const globalStart = segment.startIndex + localIdx;
           const globalEnd = globalStart + patDef.length - 1;
-
-          // If streaming mode, only emit matches that completed on the most recent bar
-          if (onlyNewlyCompleted && globalEnd !== latestIdx) {
-            continue;
-          }
 
           const startToken = this.tokens[globalStart];
           const endToken = this.tokens[globalEnd];
