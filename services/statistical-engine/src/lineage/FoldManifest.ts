@@ -8,6 +8,7 @@ import type {
   TargetHorizon,
   LabelPricingMode,
   CostAccountingMode,
+  ResolvedExpandingWalkForwardConfig,
 } from '../types.js';
 import { sha256Canonical } from '../utils/CanonicalSerializer.js';
 import { FOLD_SCHEMA_VERSION } from '../validation/ExpandingWalkForward.js';
@@ -21,6 +22,8 @@ export interface BuildFoldManifestParams {
   readonly cost_mode: CostAccountingMode;
   readonly direction: HypothesisDirection;
   readonly horizon: TargetHorizon;
+  readonly walk_forward_config: ResolvedExpandingWalkForwardConfig;
+  readonly total_candles: number;
   readonly folds: readonly FoldManifestEntry[];
 }
 
@@ -29,6 +32,13 @@ export interface BuildFoldManifestParams {
  */
 export function buildFoldManifest(params: BuildFoldManifestParams): Readonly<FoldManifest> {
   const sortedFolds = [...params.folds].sort((a, b) => a.fold_index - b.fold_index);
+  const resolvedWfConfig: ResolvedExpandingWalkForwardConfig = {
+    max_horizon: params.walk_forward_config.max_horizon,
+    min_train_candles: params.walk_forward_config.min_train_candles,
+    val_window_candles: params.walk_forward_config.val_window_candles,
+    min_train_samples: params.walk_forward_config.min_train_samples,
+    label_mode: params.walk_forward_config.label_mode,
+  };
 
   const manifestWithoutHash = {
     fold_schema_version: FOLD_SCHEMA_VERSION,
@@ -40,6 +50,8 @@ export function buildFoldManifest(params: BuildFoldManifestParams): Readonly<Fol
     cost_mode: params.cost_mode,
     direction: params.direction,
     horizon: params.horizon,
+    walk_forward_config: resolvedWfConfig,
+    total_candles: params.total_candles,
     folds: sortedFolds,
   };
 
@@ -47,6 +59,7 @@ export function buildFoldManifest(params: BuildFoldManifestParams): Readonly<Fol
 
   return Object.freeze({
     ...manifestWithoutHash,
+    walk_forward_config: Object.freeze(resolvedWfConfig),
     folds: Object.freeze(sortedFolds.map((f) => Object.freeze({ ...f, window: Object.freeze({ ...f.window }) }))),
     fold_manifest_hash,
   });

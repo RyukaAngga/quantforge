@@ -131,13 +131,13 @@ export class ModelEvaluator {
     const meanY = sumY / N;
     const meanYHat = sumYHat / N;
 
-    // R^2 calculation
+    // R^2 calculation (null when actual target variance is zero: mathematically undefined)
     let sst = 0.0;
     for (let i = 0; i < N; i++) {
       const d = actuals[i] - meanY;
       sst += d * d;
     }
-    const r2 = sst > 1e-12 ? 1.0 - sumSqErr / sst : 0.0;
+    const r2 = sst > 1e-12 ? 1.0 - sumSqErr / sst : null;
 
     // Pearson correlation
     let num = 0.0;

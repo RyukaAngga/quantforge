@@ -298,6 +298,14 @@ export interface ExpandingWalkForwardConfig {
   readonly label_mode?: LabelPricingMode;
 }
 
+export interface ResolvedExpandingWalkForwardConfig {
+  readonly max_horizon: TargetHorizon;
+  readonly min_train_candles: number;
+  readonly val_window_candles: number;
+  readonly min_train_samples: number;
+  readonly label_mode: LabelPricingMode;
+}
+
 export interface SharedFoldScheduleEntry {
   readonly fold_index: number;
   readonly val_start_candle_index: number;
@@ -349,6 +357,8 @@ export interface FoldManifest {
   readonly cost_mode: CostAccountingMode;
   readonly direction: HypothesisDirection;
   readonly horizon: TargetHorizon;
+  readonly walk_forward_config: ResolvedExpandingWalkForwardConfig;
+  readonly total_candles: number;
   readonly folds: readonly FoldManifestEntry[];
   readonly fold_manifest_hash: string;
 }

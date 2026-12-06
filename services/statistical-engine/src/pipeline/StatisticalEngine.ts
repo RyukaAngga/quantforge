@@ -459,6 +459,14 @@ export class StatisticalEngine {
       cost_mode: this.config.cost.cost_mode,
       direction,
       horizon,
+      walk_forward_config: {
+        max_horizon: wf.maxHorizon,
+        min_train_candles: wf.minTrainCandles,
+        val_window_candles: wf.valWindowCandles,
+        min_train_samples: wf.minTrainSamples,
+        label_mode: wf.labelMode,
+      },
+      total_candles: candles.length,
       folds: manifestEntries,
     });
 
@@ -749,8 +757,6 @@ export class StatisticalEngine {
 
     const hasActualVar = sst > 1e-12;
     const hasCorrDen = Math.sqrt(sst * denYHat) > 1e-12;
-    const r2 = hasActualVar ? raw.r2 : null;
-    const correlation = hasCorrDen ? raw.correlation : null;
 
     const assertFiniteMetric = (name: string, val: number | null): void => {
       if (typeof val !== 'number' || !Number.isFinite(val)) {
@@ -763,14 +769,10 @@ export class StatisticalEngine {
     assertFiniteMetric('mae', raw.mae);
     assertFiniteMetric('rmse', raw.rmse);
     assertFiniteMetric('sign_agreement', raw.sign_agreement);
-    if (hasActualVar) assertFiniteMetric('r2', r2);
-    if (hasCorrDen) assertFiniteMetric('correlation', correlation);
+    if (hasActualVar) assertFiniteMetric('r2', raw.r2);
+    if (hasCorrDen) assertFiniteMetric('correlation', raw.correlation);
 
-    return {
-      ...raw,
-      r2,
-      correlation,
-    };
+    return raw;
   }
 
   private _buildFeatureMatrix(samples: readonly DatasetSample[]): number[][] {

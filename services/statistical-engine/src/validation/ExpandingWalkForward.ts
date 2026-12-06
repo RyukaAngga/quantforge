@@ -13,7 +13,7 @@ import { DEFAULT_LABEL_MODE } from '../config/StatisticalEngineConfig.js';
  * R1: 10 x 23 canonical features = 230 minimum training samples per evaluated fold.
  */
 export const DEFAULT_MIN_TRAIN_SAMPLES = 10 * CANONICAL_FEATURE_NAMES.length;
-export const FOLD_SCHEMA_VERSION = 'ewf-v1.0.0' as const;
+export const FOLD_SCHEMA_VERSION = 'ewf-v1.1.0' as const;
 
 /**
  * E3: Exclusion reasons that invalidate a sample's feature vector (distinct from label absence).

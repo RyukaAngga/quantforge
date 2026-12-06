@@ -32,6 +32,7 @@ export type {
   ModelLineageMetadata,
   StatisticalEngineConfigOptions,
   ExpandingWalkForwardConfig,
+  ResolvedExpandingWalkForwardConfig,
   SharedFoldScheduleEntry,
   ExpandingFold,
   FoldValidityWindow,
