@@ -1,0 +1,154 @@
+#!/usr/bin/env node
+/**
+ * QuantForge — Git-Tag-Based Protected Baseline Verifier (Zero Dependencies)
+ *
+ * Verifies that all protected Phase 1–5.1 roots and files in the current working tree
+ * match the exact Git tree at a specified tag (default: phase5.1-accepted), with zero
+ * tracked modifications/deletions/additions and zero untracked files in protected roots.
+ *
+ * Usage:
+ *   node tools/baseline/verify-against-tag.mjs [--tag <tag-name>]
+ */
+
+import { spawnSync } from 'node:child_process';
+
+export const PROTECTED_ROOTS = [
+  'packages',
+  'infra',
+  'services/market-data',
+  'services/market-state',
+  'services/feature-engine',
+  'services/pattern-engine',
+  'services/statistical-engine',
+  'tests/phase1',
+  'tests/phase2',
+  'tests/phase3',
+  'tests/phase4',
+  'tests/phase5',
+  'docs',
+  '.agents',
+];
+
+export const PROTECTED_FILES = ['AGENTS.md', 'package-lock.json'];
+
+const ALL_PROTECTED_PATHS = [...PROTECTED_ROOTS, ...PROTECTED_FILES];
+
+function parseArgs(argv) {
+  let tag = 'phase5.1-accepted';
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--tag') {
+      if (i + 1 >= argv.length || argv[i + 1].startsWith('--')) {
+        console.error('ERROR: --tag requires a tag name argument.');
+        process.exit(2);
+      }
+      tag = argv[++i];
+    } else if (arg.startsWith('--tag=')) {
+      tag = arg.slice('--tag='.length);
+      if (!tag) {
+        console.error('ERROR: --tag= requires a non-empty tag name.');
+        process.exit(2);
+      }
+    } else {
+      console.error(`ERROR: Unknown argument "${arg}". Usage: --tag <tag-name>`);
+      process.exit(2);
+    }
+  }
+  return { tag };
+}
+
+function runGit(args, cwd) {
+  return spawnSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    maxBuffer: 50 * 1024 * 1024,
+  });
+}
+
+function main() {
+  const { tag } = parseArgs(process.argv.slice(2));
+
+  // Resolve repository / worktree root
+  const topRes = runGit(['rev-parse', '--show-toplevel'], process.cwd());
+  if (topRes.status !== 0) {
+    console.error('PROTECTED_BASELINE_TAG_VERIFICATION: FAIL — Not inside a git repository');
+    if (topRes.stderr) console.error(topRes.stderr.trim());
+    process.exit(2);
+  }
+  const repoRoot = topRes.stdout.trim();
+
+  // (i) Verify tag exists and resolve tag object + commit SHA
+  const tagRef = `refs/tags/${tag}`;
+  const tagObjRes = runGit(['rev-parse', '--verify', '--quiet', tagRef], repoRoot);
+  if (tagObjRes.status !== 0 || !tagObjRes.stdout.trim()) {
+    console.error(`PROTECTED_BASELINE_TAG_VERIFICATION: FAIL — Tag "${tag}" does not exist (${tagRef})`);
+    process.exit(2);
+  }
+  const tagObjectSha = tagObjRes.stdout.trim();
+
+  const commitRes = runGit(['rev-parse', '--verify', '--quiet', `${tagRef}^{commit}`], repoRoot);
+  if (commitRes.status !== 0 || !commitRes.stdout.trim()) {
+    console.error(`PROTECTED_BASELINE_TAG_VERIFICATION: FAIL — Tag "${tag}" does not resolve to a commit`);
+    process.exit(2);
+  }
+  const tagCommitSha = commitRes.stdout.trim();
+
+  console.log(`Repository root: ${repoRoot}`);
+  console.log(`Tag: ${tag}`);
+  console.log(`Tag object: ${tagObjectSha}`);
+  console.log(`Resolved commit: ${tagCommitSha}`);
+  console.log(`Protected roots (${PROTECTED_ROOTS.length}): ${PROTECTED_ROOTS.join(', ')}`);
+  console.log(`Protected files (${PROTECTED_FILES.length}): ${PROTECTED_FILES.join(', ')}`);
+
+  // (ii) Tracked diff against tag across all protected roots/files (no renames)
+  const diffRes = runGit(
+    ['diff', '--name-status', '--no-renames', tagCommitSha, '--', ...ALL_PROTECTED_PATHS],
+    repoRoot,
+  );
+  if (diffRes.status !== 0) {
+    console.error('PROTECTED_BASELINE_TAG_VERIFICATION: FAIL — git diff execution error');
+    if (diffRes.stderr) console.error(diffRes.stderr.trim());
+    process.exit(2);
+  }
+  const diffExceptions = diffRes.stdout
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+
+  // (iii) Untracked files inside protected roots/files (respecting .gitignore)
+  const untrackedRes = runGit(
+    ['ls-files', '--others', '--exclude-standard', '--', ...ALL_PROTECTED_PATHS],
+    repoRoot,
+  );
+  if (untrackedRes.status !== 0) {
+    console.error('PROTECTED_BASELINE_TAG_VERIFICATION: FAIL — git ls-files execution error');
+    if (untrackedRes.stderr) console.error(untrackedRes.stderr.trim());
+    process.exit(2);
+  }
+  const untrackedExceptions = untrackedRes.stdout
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+
+  // (iv) Report summary and any exceptions
+  console.log(`Tracked diff exceptions: ${diffExceptions.length}`);
+  console.log(`Untracked exceptions: ${untrackedExceptions.length}`);
+
+  if (diffExceptions.length > 0 || untrackedExceptions.length > 0) {
+    if (diffExceptions.length > 0) {
+      console.error('--- Tracked diff exceptions ---');
+      for (const line of diffExceptions) console.error(`  ${line}`);
+    }
+    if (untrackedExceptions.length > 0) {
+      console.error('--- Untracked exceptions in protected roots ---');
+      for (const file of untrackedExceptions) console.error(`  ?? ${file}`);
+    }
+    console.error('PROTECTED_BASELINE_TAG_VERIFICATION: FAIL');
+    process.exit(1);
+  }
+
+  console.log('PROTECTED_BASELINE_TAG_VERIFICATION: PASS');
+  process.exit(0);
+}
+
+main();
