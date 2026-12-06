@@ -1,0 +1,15 @@
+# QuantForge — Canonical LF line endings for all text files across OSes
+* text=auto eol=lf
+
+# Binary file patterns (never apply EOL conversion)
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.zip binary
+*.gz binary
+*.tar binary
+*.parquet binary
+*.wasm binary
