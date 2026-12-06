@@ -2,3 +2,8 @@ export * from './mock/RandomWalkGenerator.js';
 export * from './mock/MockMarketDataProvider.js';
 export * from './historical/CsvParser.js';
 export * from './historical/HistoricalFileProvider.js';
+export * from './historical/CanonicalHashUtils.js';
+export * from './historical/HoldoutSeal.js';
+export * from './historical/DataQualityReport.js';
+export * from './historical/DatasetManifest.js';
+export * from './historical/ExchangeKlineCsvAdapter.js';
