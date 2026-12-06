@@ -50,8 +50,8 @@ function makeCandidate(idx: number, direction: 'LONG' | 'SHORT' = 'LONG'): MetaL
 }
 
 describe('MetaLabelBuilder — P2 Index-Offset Horizon & Research Cost Model', () => {
-  const costModel = new ResearchCostModel({ fee_bps: 5.0, slippage_model: 'FIXED_BPS', fixed_slippage_bps: 1.0 });
-  const labelBuilder = new MetaLabelBuilder(costModel);
+  const costModel = new ResearchCostModel({ fee_bps: 5.0, slippage_model: 'FIXED_BPS', fixed_slippage_bps: 1.0, cost_mode: 'LEGACY_ONE_WAY' });
+  const labelBuilder = new MetaLabelBuilder(costModel, { label_mode: 'LEGACY_CLOSE' });
 
   it('computes P2 target via candle-index offset i + H (H=5)', () => {
     // 10 candles with prices: 100, 101, ..., 109

@@ -119,10 +119,10 @@ Dengan $\sigma_R$ menggunakan simpangan baku sampel ($N-1$), $\text{MAR} = 0.0$ 
 | [x] **2** | `services/market-state` | `TradeAggregator`, `ScaleAwareDecimal`, `CircularBuffer`, deduplikasi, `MarketStateStore`, *snapshot/replay* | **Terimplementasi** | `55 / 55` (11 berkas) |
 | [x] **3** | `services/feature-engine` | Ekstraktor OHLCV & transaksi, `PastOnlyZScoreNormalizer`, `TargetLabelBuilder`, `PurgingEmbargoSplitter`, `DatasetSerializer` | **Terimplementasi** | `29 / 29` (7 berkas) |
 | [x] **4** | `services/pattern-engine` | System 1: `PastOnlySymbolizer` (U-D-N), `KMPMatcher`, `PatternLibrary`, audit batas & *zero-leakage* | **Terimplementasi** | `58 / 58` (5 berkas) |
-| [x] **5** | `services/statistical-engine` | System 2: `LogisticMetaModel`, `RidgeReturnModel`, `ResearchCostModel`, `PurgedWalkForward`, `ModelEvaluator`, `ModelLineage` | **Terimplementasi** | `48 / 48` (9 berkas) |
+| [x] **5 / 5.1** | `services/statistical-engine` | System 2: `LogisticMetaModel`, `RidgeReturnModel`, `ResearchCostModel` (round-trip default 12 bps), `MetaLabelBuilder` (`open[i+1] -> open[i+1+H]`), `ExpandingWalkForward` (out-of-fold), `FoldManifest`, `ModelEvaluator`, `ModelLineage` | **Terimplementasi** | `103 / 103` (17 berkas) |
 | [ ] **6** | `services/signal-engine`, `services/paper-execution` | `ResearchSignal` *immutable*, `PaperExecutionEngine`, metrik kinerja, uji *air-gap offline* (`P6-R68`) | **Direncanakan** | Belum dimulai |
 
-**Verifikasi Independen Aktual:** `npm run typecheck` = **0 galat TypeScript** | `npm test` (Vitest `v2.1.9`) = **39/39 berkas, 214/214 pengujian lulus**.
+**Verifikasi Independen Aktual:** `npm run typecheck` = **0 galat TypeScript** | `npm test` (Vitest `v2.1.9`) = **47/47 berkas, 269/269 pengujian lulus**.
 
 ---
 
