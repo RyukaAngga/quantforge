@@ -24,6 +24,7 @@ export const PROTECTED_ROOTS = [
   'tests/phase2',
   'tests/phase3',
   'tests/phase4',
+  'tests/phase4_1',
   'tests/phase5',
   'docs',
   '.agents',
