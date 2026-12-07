@@ -1,0 +1,26 @@
+{
+  "lock_schema_version": "holdout-lock-v1.0.0",
+  "locked_at_utc": "2026-12-07T10:15:00.000Z",
+  "dataset_identity_raw": "56530593f9961ab437257ae039f7c198b75a0fd35d6dd5a18ce06bd3fab732bd",
+  "dev_end_time_us_exclusive": 1785456000000000,
+  "holdout_start_time_us_inclusive": 1785542400000000,
+  "holdout_end_time_us_exclusive": 1793491200000000,
+  "holdout_files": [
+    {
+      "filename": "BTCUSDT-1m-2026-08.csv",
+      "sha256_raw": "eeae500451e4297645b7252c776f967d03670a942fbc51c6c1566021a7977f6e"
+    },
+    {
+      "filename": "BTCUSDT-1m-2026-09.csv",
+      "sha256_raw": "acd1955d3dadabe06dbd484ebb69524eff6d9d1309af08096aebaa49cf96eafb"
+    },
+    {
+      "filename": "BTCUSDT-1m-2026-10.csv",
+      "sha256_raw": "df29717fe8088a46a29a65ff6c3a5acd711f0a74fe9a8967b90bf3aa48adb28b"
+    }
+  ],
+  "preregistration_sha256": "0ee8a76e48e8cc025304f5db3f13d55791ab9fe7115ddc4b699a07c183336620",
+  "status": "LOCKED",
+  "unlock_count": 0,
+  "unlock_audit": []
+}
