@@ -391,6 +391,11 @@ export interface FoldModelValidityVerifier {
   verify(input: FoldModelValidityCheckInput): FoldValidityResult;
 }
 
+export interface GenerateDatasetOptions {
+  readonly feature_set_version?: string;
+  readonly strict_feature_validity?: boolean;
+}
+
 export interface EvaluatedFoldResult extends ExpandingFold {
   readonly n_predictions: number;
   readonly n_labeled: number;
@@ -400,6 +405,7 @@ export interface EvaluatedFoldResult extends ExpandingFold {
   readonly ridge_weights: { beta0: number; beta: number[] } | null;
   readonly logistic_lineage: ModelLineageMetadata | null;
   readonly ridge_lineage: ModelLineageMetadata | null;
+  readonly train_p_meta_q90?: number | null;
 }
 
 export interface ExpandingWalkForwardResult {

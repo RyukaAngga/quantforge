@@ -34,7 +34,10 @@ export const FEATURE_INVALID_EXCLUSION_REASONS: ReadonlySet<string> = new Set<st
  *
  * Never coerces missing, NaN, or ±Infinity values to 0.
  */
-export function hasValidFeatures(sample: DatasetSample): boolean {
+export function hasValidFeatures(
+  sample: DatasetSample,
+  activeFeatureNames: readonly string[] = CANONICAL_FEATURE_NAMES,
+): boolean {
   if (
     sample.exclusion_reason !== null &&
     FEATURE_INVALID_EXCLUSION_REASONS.has(sample.exclusion_reason)
@@ -45,8 +48,8 @@ export function hasValidFeatures(sample: DatasetSample): boolean {
   if (features === null || typeof features !== 'object') {
     return false;
   }
-  for (let j = 0; j < CANONICAL_FEATURE_NAMES.length; j++) {
-    const name = CANONICAL_FEATURE_NAMES[j];
+  for (let j = 0; j < activeFeatureNames.length; j++) {
+    const name = activeFeatureNames[j];
     if (!Object.prototype.hasOwnProperty.call(features, name)) {
       return false;
     }
@@ -152,6 +155,7 @@ export class ExpandingWalkForward {
     samples: readonly DatasetSample[],
     totalCandles: number,
     horizon: TargetHorizon,
+    activeFeatureNames: readonly string[] = CANONICAL_FEATURE_NAMES,
   ): ExpandingFold[] {
     if (horizon > this.maxHorizon) {
       throw new Error(
@@ -181,7 +185,7 @@ export class ExpandingWalkForward {
           // Training requires BOTH valid features (E3) AND available target labels
           if (
             s.is_ml_ready &&
-            hasValidFeatures(s) &&
+            hasValidFeatures(s, activeFeatureNames) &&
             s.binary_meta_label !== null &&
             s.continuous_target !== null
           ) {
