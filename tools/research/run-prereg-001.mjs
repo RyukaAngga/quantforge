@@ -5,15 +5,21 @@
  * Implements the locked PREREG-001 v1.1 protocol on DEV market data:
  *   - Enforces clean Git working tree, PREREG-001.md SHA-256 binding, LOCKED holdout_lock.json,
  *     and external output directory outside the repository.
- *   - Memory-safe streaming feature extraction + SharedArrayBuffer 2-worker parallel fold execution
- *     (specifically tuned for 2-core / 3.8 GB RAM local hardware, zero external dependencies).
- *   - Executes all 7 Section 10 Pipeline Health Checks (identity, model-level zero-leakage,
- *     two-run determinism, coverage partition, 61-bar block label-shuffle null, planted-signal
- *     power curve +2..+40 bps x 20 seeds -> MDE, and base rates) BEFORE evaluating the Section 8
- *     PROCEED / DEV-NOT-PROCEED decision gate.
- *   - Reports all metrics in percentages (%) + 10-decile calibration table + paired 5-day UTC
- *     moving-block bootstrap CIs + BH-FDR (5%) exploratory table + append-only run_log.jsonl.
- *   - Strictly redacts all raw asset price levels from output reports and logs.
+ *   - Zero-swap two-phase architecture tuned for 2-core / 3.8 GB RAM local hardware (zero new deps):
+ *       * Pass 1 (`--prepare-only`): streams CSVs, runs System 1 + EveryBar stride=H, streams
+ *         past-only features, writes compact price-redacted binary cache (`_checkpoints/cache/`),
+ *         releases raw candles (~700 MB), runs Health Check #2 (model-level future-mutation
+ *         zero-leakage), and exits so the OS reclaims 100% of CSV loading pages.
+ *       * Pass 2 (`--from-cache`): loads ONLY the active group/horizon buffers into
+ *         SharedArrayBuffer (< 250 MB RSS across main + 2 flat Float64Array workers), saves
+ *         atomic per-stage JSON checkpoints (`_checkpoints/stages/`) for instant resume, and
+ *         streams live per-fold progress to stderr + `<out>/progress.log`.
+ *       * Default (neither flag): runs Pass 1 (if cache absent/mismatched) then Pass 2 seamlessly.
+ *   - Executes all 7 Section 10 Pipeline Health Checks BEFORE evaluating Section 8 DEV Gate.
+ *   - Reports all metrics in percentages (%) + 10-decile calibration + paired 5-day UTC block
+ *     bootstrap CIs + BH-FDR (5%) exploratory table + append-only run_log.jsonl.
+ *   - Strictly redacts all raw asset price levels from reports, logs, AND binary caches
+ *     (cost stress uses dimensionless exit/entry ratio only).
  */
 
 import { spawnSync } from 'node:child_process';
@@ -72,16 +78,8 @@ import {
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const WORKER_PATH = fileURLToPath(new URL('./prereg-001-worker.mjs', import.meta.url));
-
-const REASON_TO_CODE = Object.freeze({
-  MISSING_TARGET: 1,
-  DATA_GAP: 2,
-  INVALID_PRICE: 3,
-  WARMUP: 4,
-  INSUFFICIENT_HISTORY: 5,
-  INVALID_FEATURE: 6,
-  INCONSISTENT_VOLUME: 7,
-});
+const CACHE_SCHEMA_VERSION = 'prereg001-cache-v1';
+const STAGE_SCHEMA_VERSION = 'prereg001-stage-v1';
 
 export const PREREG_001_DEFAULTS = Object.freeze({
   min_train_candles: 129_600,
@@ -105,9 +103,89 @@ function rssMb() {
   return (process.memoryUsage().rss / 1048576).toFixed(1);
 }
 
-function logStage(msg, t0) {
-  const sec = ((performance.now() - t0) / 1000).toFixed(1);
-  process.stderr.write(`[PREREG-001 +${sec}s | RSS ${rssMb()} MB] ${msg}\n`);
+function makeLogger(t0, progressLogPath) {
+  if (progressLogPath) {
+    fs.mkdirSync(path.dirname(progressLogPath), { recursive: true });
+  }
+  return (msg) => {
+    const sec = ((performance.now() - t0) / 1000).toFixed(1);
+    const line = `[PREREG-001 +${sec}s | RSS ${rssMb()} MB] ${msg}\n`;
+    process.stderr.write(line);
+    if (progressLogPath) {
+      try {
+        fs.appendFileSync(progressLogPath, line, 'utf8');
+      } catch {
+        // non-fatal if progress log cannot be appended
+      }
+    }
+  };
+}
+
+function writeFileAtomic(filePath, data, encoding) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.tmp.${process.pid}`;
+  if (encoding) {
+    fs.writeFileSync(tmpPath, data, encoding);
+  } else {
+    fs.writeFileSync(tmpPath, data);
+  }
+  fs.renameSync(tmpPath, filePath);
+}
+
+function writeTypedArrayFile(filePath, arr) {
+  const buf = Buffer.from(arr.buffer, arr.byteOffset, arr.byteLength);
+  writeFileAtomic(filePath, buf);
+}
+
+function readBinToSab(filePath, expectedBytes) {
+  const buf = fs.readFileSync(filePath);
+  if (buf.byteLength !== expectedBytes) {
+    throw new Error(
+      `CACHE_CORRUPT: "${filePath}" size ${buf.byteLength} !== expected ${expectedBytes} bytes`,
+    );
+  }
+  const sab = new SharedArrayBuffer(expectedBytes);
+  new Uint8Array(sab).set(buf);
+  return sab;
+}
+
+function readBinToFloat64(filePath, expectedLen) {
+  const expectedBytes = expectedLen * Float64Array.BYTES_PER_ELEMENT;
+  const buf = fs.readFileSync(filePath);
+  if (buf.byteLength !== expectedBytes) {
+    throw new Error(
+      `CACHE_CORRUPT: "${filePath}" size ${buf.byteLength} !== expected ${expectedBytes} bytes`,
+    );
+  }
+  const ab = new ArrayBuffer(expectedBytes);
+  new Uint8Array(ab).set(buf);
+  return new Float64Array(ab);
+}
+
+function writeStringLines(filePath, arr) {
+  writeFileAtomic(filePath, arr.length === 0 ? '' : arr.join('\n') + '\n', 'utf8');
+}
+
+function readStringLines(filePath, expectedLen) {
+  if (expectedLen === 0) return [];
+  const raw = fs.readFileSync(filePath, 'utf8');
+  const trimmed = raw.endsWith('\n') ? raw.slice(0, -1) : raw;
+  const arr = trimmed.length === 0 ? [] : trimmed.split('\n');
+  if (arr.length !== expectedLen) {
+    throw new Error(`CACHE_CORRUPT: "${filePath}" lines ${arr.length} !== expected ${expectedLen}`);
+  }
+  return arr;
+}
+
+function getDirSizeBytes(dirPath) {
+  if (!fs.existsSync(dirPath)) return 0;
+  let total = 0;
+  for (const ent of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    const p = path.join(dirPath, ent.name);
+    if (ent.isDirectory()) total += getDirSizeBytes(p);
+    else total += fs.statSync(p).size;
+  }
+  return total;
 }
 
 function getGitState(repoRoot) {
@@ -126,13 +204,61 @@ function getGitState(repoRoot) {
   };
 }
 
+function makeRunSignature({ gitCommit, datasetIdentityRaw, preregSha, cfg }) {
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        cache_schema: CACHE_SCHEMA_VERSION,
+        stage_schema: STAGE_SCHEMA_VERSION,
+        git_commit: gitCommit,
+        dataset_identity_raw: datasetIdentityRaw,
+        preregistration_sha256: preregSha,
+        cfg,
+      }),
+    )
+    .digest('hex');
+}
+
+function readStageCheckpoint(stagesDir, name, expectedSignature) {
+  const filePath = path.join(stagesDir, `${name}.json`);
+  if (!fs.existsSync(filePath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (
+      parsed &&
+      parsed.schema_version === STAGE_SCHEMA_VERSION &&
+      parsed.stage === name &&
+      parsed.signature === expectedSignature &&
+      parsed.data !== undefined
+    ) {
+      return parsed.data;
+    }
+  } catch {
+    // ignore corrupt/partial stage checkpoint and recompute
+  }
+  return null;
+}
+
+function writeStageCheckpoint(stagesDir, name, signature, data) {
+  const payload = {
+    schema_version: STAGE_SCHEMA_VERSION,
+    stage: name,
+    signature,
+    saved_at_utc: new Date().toISOString(),
+    data,
+  };
+  assertNoForbiddenPriceKeys(payload);
+  writeFileAtomic(path.join(stagesDir, `${name}.json`), JSON.stringify(payload) + '\n', 'utf8');
+}
+
 class WorkerPool {
-  constructor(numWorkers = 2) {
+  constructor(numWorkers = 2, onProgress = null) {
     this.workers = [];
     this.idle = [];
     this.queue = [];
     this.inflight = new Map();
     this.nextTaskId = 1;
+    this.onProgress = onProgress;
 
     for (let i = 0; i < numWorkers; i++) {
       const w = new Worker(WORKER_PATH);
@@ -144,6 +270,10 @@ class WorkerPool {
   }
 
   _onMessage(worker, msg) {
+    if (msg && msg.type === 'progress') {
+      if (typeof this.onProgress === 'function') this.onProgress(msg);
+      return;
+    }
     const pending = this.inflight.get(msg.taskId);
     this.inflight.delete(msg.taskId);
     this.idle.push(worker);
@@ -239,63 +369,36 @@ export function extractCandidateFeatureSnapshots(candles, neededIndices, feOptio
 }
 
 /**
- * Packs candidates for one direction into SharedArrayBuffer-backed structures across all horizons.
+ * Packs a single candidate direction group directly to disk inside `cacheDir` (zero raw price levels!).
+ * Returns compact base-rate stats for requested horizons and immediately allows GC of arrays.
  */
-function packCandidateDirectionGroup({
+function packAndWriteCandidateGroup({
+  groupKey,
+  cacheDir,
   candidates,
   candles,
   snapshotsByTimestamp,
   featureSet21,
   labelBuilder,
   horizons,
+  primaryHorizonForRatio,
+  writeMatchIds = true,
 }) {
   const M = candidates.length;
   const P = featureSet21.active_features.length; // 21 covers all 10 of ohlcv-only-v1.0.0 too!
-  const allFeatureNames = [...featureSet21.active_features];
+  const allFeatureNames = featureSet21.active_features;
 
   const candidateIds = new Array(M);
-  const matchIds = new Array(M);
-  const patternIds = new Array(M);
-
-  const candleIndicesSab = new SharedArrayBuffer(M * Int32Array.BYTES_PER_ELEMENT);
-  const timestampsSab = new SharedArrayBuffer(M * Float64Array.BYTES_PER_ELEMENT);
-  const flatFeaturesSab = new SharedArrayBuffer(M * P * Float64Array.BYTES_PER_ELEMENT);
-  const featValidSab = new SharedArrayBuffer(M);
-  const featInvalidCodeSab = new SharedArrayBuffer(M);
-
-  const candleIndices = new Int32Array(candleIndicesSab);
-  const timestamps = new Float64Array(timestampsSab);
-  const flatFeatures = new Float64Array(flatFeaturesSab);
-  const featValid = new Uint8Array(featValidSab);
-  const featInvalidCode = new Uint8Array(featInvalidCodeSab);
-
-  // Per-horizon label buffers + non-shared execution return arrays
-  const byHorizon = {};
-  for (const H of horizons) {
-    const binSab = new SharedArrayBuffer(M * Float64Array.BYTES_PER_ELEMENT);
-    const contSab = new SharedArrayBuffer(M * Float64Array.BYTES_PER_ELEMENT);
-    const lValSab = new SharedArrayBuffer(M);
-    const lCodeSab = new SharedArrayBuffer(M);
-    byHorizon[H] = {
-      binSab,
-      contSab,
-      lValSab,
-      lCodeSab,
-      binView: new Float64Array(binSab),
-      contView: new Float64Array(contSab),
-      lValView: new Uint8Array(lValSab),
-      lCodeView: new Uint8Array(lCodeSab),
-      netReturns: new Float64Array(M), // NaN when invalid
-      entryPrices: new Float64Array(M), // kept ONLY in RAM for cost stress re-eval, never serialized!
-      exitPrices: new Float64Array(M),
-    };
-  }
+  const matchIds = writeMatchIds ? new Array(M) : null;
+  const candleIndices = new Int32Array(M);
+  const timestamps = new Float64Array(M);
+  const flatFeatures = new Float64Array(M * P);
+  const featValid = new Uint8Array(M);
 
   for (let i = 0; i < M; i++) {
     const cand = candidates[i];
     candidateIds[i] = cand.candidate_id;
-    matchIds[i] = cand.match_id;
-    patternIds[i] = cand.pattern_id;
+    if (matchIds) matchIds[i] = cand.match_id;
     candleIndices[i] = cand.candidate_candle_index;
     timestamps[i] = cand.candidate_timestamp_us;
 
@@ -305,62 +408,162 @@ function packCandidateDirectionGroup({
     }
     const ext = extractStrictActiveFeatures(cand, snap, featureSet21, true);
     featValid[i] = ext.is_valid ? 1 : 0;
-    featInvalidCode[i] = ext.invalid_reason ? (REASON_TO_CODE[ext.invalid_reason] ?? 6) : 0;
     const baseOff = i * P;
     for (let j = 0; j < P; j++) {
       flatFeatures[baseOff + j] = ext.features[allFeatureNames[j]];
     }
+  }
 
-    for (const H of horizons) {
-      const hObj = byHorizon[H];
+  writeStringLines(path.join(cacheDir, `${groupKey}_cand_ids.txt`), candidateIds);
+  if (matchIds) {
+    writeStringLines(path.join(cacheDir, `${groupKey}_match_ids.txt`), matchIds);
+  }
+  writeTypedArrayFile(path.join(cacheDir, `${groupKey}_candle_idx.bin`), candleIndices);
+  writeTypedArrayFile(path.join(cacheDir, `${groupKey}_timestamps.bin`), timestamps);
+  writeTypedArrayFile(path.join(cacheDir, `${groupKey}_features.bin`), flatFeatures);
+  writeTypedArrayFile(path.join(cacheDir, `${groupKey}_feat_valid.bin`), featValid);
+
+  const horizonBaseRates = {};
+  const binArr = new Float64Array(M);
+  const contArr = new Float64Array(M);
+  const lValArr = new Uint8Array(M);
+  const netArr = new Float64Array(M);
+
+  for (const H of horizons) {
+    const saveRatio = primaryHorizonForRatio !== null && H === primaryHorizonForRatio;
+    const ratioArr = saveRatio ? new Float64Array(M) : null;
+    let validCnt = 0;
+    let posCnt = 0;
+
+    for (let i = 0; i < M; i++) {
+      const cand = candidates[i];
       const lbl = labelBuilder.buildLabel(cand, H, candles);
-      if (lbl.is_valid && lbl.binary_meta_label !== null && lbl.continuous_target !== null && lbl.net_return !== null) {
-        hObj.binView[i] = lbl.binary_meta_label;
-        hObj.contView[i] = lbl.continuous_target;
-        hObj.lValView[i] = 1;
-        hObj.lCodeView[i] = 0;
-        hObj.netReturns[i] = lbl.net_return;
-        const cIdx = cand.candidate_candle_index;
-        hObj.entryPrices[i] = Number.parseFloat(candles[cIdx + 1].open);
-        hObj.exitPrices[i] = Number.parseFloat(candles[cIdx + 1 + H].open);
+      if (
+        lbl.is_valid &&
+        lbl.binary_meta_label !== null &&
+        lbl.continuous_target !== null &&
+        lbl.net_return !== null
+      ) {
+        binArr[i] = lbl.binary_meta_label;
+        contArr[i] = lbl.continuous_target;
+        lValArr[i] = 1;
+        netArr[i] = lbl.net_return;
+        if (saveRatio) {
+          const cIdx = cand.candidate_candle_index;
+          const entryP = Number.parseFloat(candles[cIdx + 1].open);
+          const exitP = Number.parseFloat(candles[cIdx + 1 + H].open);
+          // Store ONLY dimensionless exit/entry ratio (ZERO raw BTC price levels on disk!)
+          ratioArr[i] = exitP / entryP;
+        }
+        if (featValid[i] === 1) {
+          validCnt++;
+          if (lbl.binary_meta_label === 1) posCnt++;
+        }
       } else {
-        hObj.binView[i] = Number.NaN;
-        hObj.contView[i] = Number.NaN;
-        hObj.lValView[i] = 0;
-        hObj.lCodeView[i] = lbl.exclusion_reason ? (REASON_TO_CODE[lbl.exclusion_reason] ?? 1) : 1;
-        hObj.netReturns[i] = Number.NaN;
-        hObj.entryPrices[i] = Number.NaN;
-        hObj.exitPrices[i] = Number.NaN;
+        binArr[i] = Number.NaN;
+        contArr[i] = Number.NaN;
+        lValArr[i] = 0;
+        netArr[i] = Number.NaN;
+        if (saveRatio) ratioArr[i] = Number.NaN;
       }
     }
+
+    writeTypedArrayFile(path.join(cacheDir, `${groupKey}_H${H}_bin.bin`), binArr);
+    writeTypedArrayFile(path.join(cacheDir, `${groupKey}_H${H}_cont.bin`), contArr);
+    writeTypedArrayFile(path.join(cacheDir, `${groupKey}_H${H}_lval.bin`), lValArr);
+    writeTypedArrayFile(path.join(cacheDir, `${groupKey}_H${H}_net.bin`), netArr);
+    if (saveRatio) {
+      writeTypedArrayFile(path.join(cacheDir, `${groupKey}_H${H}_ratio.bin`), ratioArr);
+    }
+
+    const rate = validCnt > 0 ? posCnt / validCnt : 0;
+    horizonBaseRates[H] = {
+      valid_samples: validCnt,
+      positive_count: posCnt,
+      base_rate: rate,
+      base_rate_pct: rate * 100,
+      severe_class_imbalance: validCnt > 0 && (rate < 0.05 || rate > 0.95),
+    };
   }
 
   return {
     count: M,
-    instrument: candidates[0]?.instrument ?? 'BTC/USDT',
-    interval: candidates[0]?.interval ?? '1m',
-    allFeatureNames,
-    candidateIds,
-    matchIds,
-    patternIds,
-    candleIndicesSab,
-    timestampsSab,
-    flatFeaturesSab,
-    featValidSab,
-    featInvalidCodeSab,
-    candleIndices,
-    timestamps,
-    featValid,
-    byHorizon,
+    horizons: [...horizons],
+    has_match_ids: writeMatchIds,
+    horizonBaseRates,
   };
 }
 
-function buildBlockShuffledLabelBuffers(longPack, shortPack, horizon, blockSize, seed) {
-  // Pair LONG[i] and SHORT[i] (which share match_id at index i) and permute contiguous blocks of `blockSize` matches
-  const M = longPack.count;
-  const lH = longPack.byHorizon[horizon];
-  const sH = shortPack.byHorizon[horizon];
+/**
+ * Loads ONLY the base feature/index buffers for a group into SharedArrayBuffer.
+ */
+function loadCachedGroupBase(cacheDir, groupKey, count, numFeatures, sharedMatchIds = null) {
+  const candidateIds = readStringLines(path.join(cacheDir, `${groupKey}_cand_ids.txt`), count);
+  const matchIds =
+    sharedMatchIds ??
+    readStringLines(path.join(cacheDir, `${groupKey}_match_ids.txt`), count);
+  const candleIndicesSab = readBinToSab(
+    path.join(cacheDir, `${groupKey}_candle_idx.bin`),
+    count * Int32Array.BYTES_PER_ELEMENT,
+  );
+  const timestampsSab = readBinToSab(
+    path.join(cacheDir, `${groupKey}_timestamps.bin`),
+    count * Float64Array.BYTES_PER_ELEMENT,
+  );
+  const flatFeaturesSab = readBinToSab(
+    path.join(cacheDir, `${groupKey}_features.bin`),
+    count * numFeatures * Float64Array.BYTES_PER_ELEMENT,
+  );
 
+  return {
+    groupKey,
+    count,
+    candidateIds,
+    matchIds,
+    candleIndicesSab,
+    timestampsSab,
+    flatFeaturesSab,
+    candleIndices: new Int32Array(candleIndicesSab),
+    timestamps: new Float64Array(timestampsSab),
+  };
+}
+
+/**
+ * Loads ONLY a single horizon's label & net_return buffers (~3.1 MB per direction).
+ */
+function loadCachedHorizonLabels(cacheDir, groupKey, count, horizon, includeRatio = false) {
+  const binSab = readBinToSab(
+    path.join(cacheDir, `${groupKey}_H${horizon}_bin.bin`),
+    count * Float64Array.BYTES_PER_ELEMENT,
+  );
+  const contSab = readBinToSab(
+    path.join(cacheDir, `${groupKey}_H${horizon}_cont.bin`),
+    count * Float64Array.BYTES_PER_ELEMENT,
+  );
+  const lValSab = readBinToSab(
+    path.join(cacheDir, `${groupKey}_H${horizon}_lval.bin`),
+    count,
+  );
+  const netReturns = readBinToFloat64(path.join(cacheDir, `${groupKey}_H${horizon}_net.bin`), count);
+  const priceRatios = includeRatio
+    ? readBinToFloat64(path.join(cacheDir, `${groupKey}_H${horizon}_ratio.bin`), count)
+    : null;
+
+  return {
+    binSab,
+    contSab,
+    lValSab,
+    binView: new Float64Array(binSab),
+    contView: new Float64Array(contSab),
+    lValView: new Uint8Array(lValSab),
+    netReturns,
+    priceRatios,
+  };
+}
+
+function buildBlockShuffledLabelBuffers(longCount, lH, sH, blockSize, seed) {
+  // Pair LONG[i] and SHORT[i] (shared match_id at index i) and permute contiguous blocks of `blockSize`
+  const M = longCount;
   const validIndices = [];
   for (let i = 0; i < M; i++) {
     if (lH.lValView[i] === 1 && sH.lValView[i] === 1) validIndices.push(i);
@@ -376,11 +579,12 @@ function buildBlockShuffledLabelBuffers(longPack, shortPack, horizon, blockSize,
     blockOrder[j] = tmp;
   }
 
-  const permutedIndices = [];
+  const permutedIndices = new Int32Array(validIndices.length);
+  let ptr = 0;
   for (const b of blockOrder) {
     const start = b * blockSize;
     const end = Math.min(validIndices.length, start + blockSize);
-    for (let k = start; k < end; k++) permutedIndices.push(validIndices[k]);
+    for (let k = start; k < end; k++) permutedIndices[ptr++] = validIndices[k];
   }
 
   const cloneWithPerm = (hObj) => {
@@ -400,7 +604,7 @@ function buildBlockShuffledLabelBuffers(longPack, shortPack, horizon, blockSize,
       contView[dst] = hObj.contView[src];
       shufNet[dst] = hObj.netReturns[src];
     }
-    return { binSab, contSab, lValSab: hObj.lValSab, lCodeSab: hObj.lCodeSab, netReturns: shufNet };
+    return { binSab, contSab, lValSab: hObj.lValSab, netReturns: shufNet };
   };
 
   return {
@@ -409,15 +613,84 @@ function buildBlockShuffledLabelBuffers(longPack, shortPack, horizon, blockSize,
   };
 }
 
+function materializeLogisticPredictions(workerRes, pack) {
+  const n = workerRes.pred_count;
+  const origIdx = new Int32Array(workerRes.pred_orig_idx_buf);
+  const foldIdx = new Int32Array(workerRes.pred_fold_idx_buf);
+  const pMeta = new Float64Array(workerRes.log_p_meta_buf);
+  const out = new Array(n);
+  const dir = workerRes.direction;
+  const H = workerRes.horizon;
+  const cIds = pack.candidateIds;
+  const ts = pack.timestamps;
+  for (let i = 0; i < n; i++) {
+    const oi = origIdx[i];
+    out[i] = {
+      candidate_id: cIds[oi],
+      direction: dir,
+      horizon: H,
+      timestamp_us: ts[oi],
+      p_meta: pMeta[i],
+      fold_index: foldIdx[i],
+    };
+  }
+  return out;
+}
+
+function buildCandidateMetaMapFromArrays(longPack, shortPack, longNet, shortNet) {
+  const map = new Map();
+  for (let i = 0; i < longPack.count; i++) {
+    const nr = longNet[i];
+    map.set(longPack.candidateIds[i], {
+      match_id: longPack.matchIds[i],
+      candle_index: longPack.candleIndices[i],
+      net_return: Number.isNaN(nr) ? null : nr,
+    });
+  }
+  for (let i = 0; i < shortPack.count; i++) {
+    const nr = shortNet[i];
+    map.set(shortPack.candidateIds[i], {
+      match_id: shortPack.matchIds[i],
+      candle_index: shortPack.candleIndices[i],
+      net_return: Number.isNaN(nr) ? null : nr,
+    });
+  }
+  return map;
+}
+
+function summarizeWorkerHeader(res) {
+  return {
+    direction: res.direction,
+    horizon: res.horizon,
+    total_candidates: res.total_candidates,
+    fold_count: res.fold_count,
+    evaluated_fold_count: res.evaluated_fold_count,
+    fold_manifest_hash: res.fold_manifest_hash,
+    predictions_sha256: res.predictions_sha256,
+    coverage_partition_valid: res.coverage_partition_valid,
+    classification_metrics: res.classification_metrics,
+    regression_metrics: res.regression_metrics,
+    unpredicted_count: res.unpredicted_count,
+    unpredicted_reasons_counts: res.unpredicted_reasons_counts,
+  };
+}
+
 function spearmanAndPearson(xs, ys) {
   const n = xs.length;
   if (n < 3) return { pearson: 0, spearman: 0 };
 
   const pearson = (a, b) => {
-    let ma = 0, mb = 0;
-    for (let i = 0; i < n; i++) { ma += a[i]; mb += b[i]; }
-    ma /= n; mb /= n;
-    let num = 0, da2 = 0, db2 = 0;
+    let ma = 0;
+    let mb = 0;
+    for (let i = 0; i < n; i++) {
+      ma += a[i];
+      mb += b[i];
+    }
+    ma /= n;
+    mb /= n;
+    let num = 0;
+    let da2 = 0;
+    let db2 = 0;
     for (let i = 0; i < n; i++) {
       const da = a[i] - ma;
       const db = b[i] - mb;
@@ -454,12 +727,21 @@ function normalTwoSidedPValue(z) {
   const x = Math.abs(z) / Math.SQRT2;
   const t = 1.0 / (1.0 + 0.3275911 * x);
   const poly =
-    t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+    t *
+    (0.254829592 +
+      t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
   const erfc = poly * Math.exp(-x * x);
   return Math.max(0, Math.min(1, erfc));
 }
 
-function bootstrapTwoSidedPValueFromTrades({ trades, oosStartUs, oosEndUs, blockDays, replicates, seed }) {
+function bootstrapTwoSidedPValueFromTrades({
+  trades,
+  oosStartUs,
+  oosEndUs,
+  blockDays,
+  replicates,
+  seed,
+}) {
   if (trades.length === 0) return 1.0;
   const firstDay = Math.floor(oosStartUs / UTC_DAY_US);
   const totalDays = Math.floor(oosEndUs / UTC_DAY_US) - firstDay + 1;
@@ -479,7 +761,9 @@ function bootstrapTwoSidedPValueFromTrades({ trades, oosStartUs, oosEndUs, block
   let leZero = 0;
   let geZero = 0;
   for (let b = 0; b < replicates; b++) {
-    let sr = 0, sc = 0, filled = 0;
+    let sr = 0;
+    let sc = 0;
+    let filled = 0;
     for (let k = 0; k < blocksPer && filled < totalDays; k++) {
       const st = rng.nextInt(numCand);
       const take = Math.min(effBlock, totalDays - filled);
@@ -513,7 +797,6 @@ function evaluateEmpiricalVolatilityMde({
   const totalDays = Math.floor(oosEndUs / UTC_DAY_US) - firstDay + 1;
   const numBlocks = Math.ceil(totalDays / blockDays);
 
-  // Center baseline trades so H0 has exact mean 0 while preserving exact per-trade volatility & day clustering
   const meanOrig =
     selectedTrades.length > 0
       ? selectedTrades.reduce((a, t) => a + t.net_return, 0) / selectedTrades.length
@@ -536,7 +819,10 @@ function evaluateEmpiricalVolatilityMde({
       }
 
       const synthTrades = selectedTrades.map((t) => {
-        const d = Math.max(0, Math.min(totalDays - 1, Math.floor(t.timestamp_us / UTC_DAY_US) - firstDay));
+        const d = Math.max(
+          0,
+          Math.min(totalDays - 1, Math.floor(t.timestamp_us / UTC_DAY_US) - firstDay),
+        );
         const bIdx = Math.floor(d / blockDays);
         const zeroMeanNoise = (t.net_return - meanOrig) * blockSigns[bIdx];
         return {
@@ -585,31 +871,394 @@ function evaluateEmpiricalVolatilityMde({
   };
 }
 
-function buildCandidateMetaMap(longPack, shortPack, horizon, overrideNetReturns) {
-  const map = new Map();
-  const addPack = (pack, netArr) => {
-    const hObj = pack.byHorizon[horizon];
-    for (let i = 0; i < pack.count; i++) {
-      const nr = netArr[i];
-      map.set(pack.candidateIds[i], {
-        match_id: pack.matchIds[i],
-        candle_index: pack.candleIndices[i],
-        net_return: Number.isNaN(nr) ? null : nr,
-      });
+/**
+ * Pass 1: Loads DEV CSVs, verifies identity, generates candidates & streaming features, writes
+ * compact price-redacted binary cache (`_checkpoints/cache/`), frees ~700 MB of candles/snapshots,
+ * then executes Health Check #2 (model-level future-mutation zero-leakage invariance).
+ */
+async function prepareBinaryCache({
+  resolvedDir,
+  cacheDir,
+  lockPath,
+  lock,
+  actualPreregSha,
+  targetDatasetIdRaw,
+  gitState,
+  cfg,
+  featureEngineOptions,
+  signature,
+  logStage,
+  getPeakRssBytes,
+  t0,
+}) {
+  fs.mkdirSync(cacheDir, { recursive: true });
+
+  logStage(`[Pass 1/2] Loading DEV CSV directory "${resolvedDir}"...`);
+  const adapter = new ExchangeKlineCsvAdapter({
+    interval: '1m',
+    holdoutLockPath: lockPath,
+  });
+  const intake = await adapter.loadDirectory(resolvedDir);
+
+  const identityMatches = intake.manifest.dataset_identity_raw === targetDatasetIdRaw;
+  if (!identityMatches) {
+    throw new Error(
+      `DATASET_IDENTITY_MISMATCH: loaded "${intake.manifest.dataset_identity_raw}" !== expected "${targetDatasetIdRaw}"`,
+    );
+  }
+
+  // Slice strictly < lock.dev_end_time_us_exclusive (embargo day 2026-07-31 excluded completely!)
+  const devEndUs = lock.dev_end_time_us_exclusive;
+  const holdStartUs = lock.holdout_start_time_us_inclusive;
+  const analysisCandles = [];
+  let embargoBars = 0;
+  for (let i = 0; i < intake.candles.length; i++) {
+    const c = intake.candles[i];
+    if (c.start_time >= holdStartUs) {
+      throw new Error(`HOLDOUT_CANDLE_DETECTED_IN_DEV: start_time=${c.start_time}`);
     }
+    if (c.start_time < devEndUs) {
+      analysisCandles.push(c);
+    } else {
+      embargoBars++;
+    }
+  }
+  intake.candles.length = 0;
+
+  const N = analysisCandles.length;
+  if (N <= cfg.min_train_candles + cfg.max_horizon + 10) {
+    throw new Error(`INSUFFICIENT_ANALYSIS_BARS: N=${N}`);
+  }
+
+  const firstAnalysisStartUtc = formatEpochUsUtc(analysisCandles[0].start_time);
+  const lastAnalysisEndUtc = formatEpochUsUtc(analysisCandles[N - 1].end_time);
+
+  const devPartitionIdentity = computePartitionDatasetIdentity({
+    dataset_identity_raw: intake.manifest.dataset_identity_raw,
+    partition: 'DEV',
+    start_time_us_inclusive: analysisCandles[0].start_time,
+    end_time_us_exclusive: devEndUs,
+    excluded_holdout_sha256: createHash('sha256')
+      .update(lock.holdout_files.map((f) => `${f.filename}:${f.sha256_raw}`).join('\n'))
+      .digest('hex'),
+  });
+
+  // Write event_times_us.bin immediately
+  {
+    const eventTimesUs = new Float64Array(N);
+    for (let i = 0; i < N; i++) eventTimesUs[i] = analysisCandles[i].timestamps.event_time;
+    writeTypedArrayFile(path.join(cacheDir, 'event_times_us.bin'), eventTimesUs);
+  }
+
+  logStage(
+    `[Pass 1/2] Running System 1 PatternEngine & EveryBar stride=${cfg.primary_horizon} on ${N} analysis bars (${embargoBars} embargo bars held out)...`,
+  );
+  const peConfig = new PatternEngineConfig();
+  const pe = new PatternEngine(peConfig);
+  const matches = pe.processBatch(analysisCandles);
+
+  const candBuilder = new MetaLabelCandidateBuilder();
+  let longPatternCands = new Array(matches.length);
+  let shortPatternCands = new Array(matches.length);
+  const neededIndices = new Set();
+
+  for (let i = 0; i < matches.length; i++) {
+    const [lc, sc] = candBuilder.buildCandidates(matches[i]);
+    longPatternCands[i] = lc;
+    shortPatternCands[i] = sc;
+    neededIndices.add(lc.candidate_candle_index);
+  }
+
+  const ebBuilder = new EveryBarCandidateBuilder();
+  let ebAll = ebBuilder.buildCandidatesWithStride(analysisCandles, { stride: cfg.primary_horizon });
+  let longEbCands = [];
+  let shortEbCands = [];
+  for (const c of ebAll) {
+    neededIndices.add(c.candidate_candle_index);
+    if (c.direction === 'LONG') longEbCands.push(c);
+    else shortEbCands.push(c);
+  }
+  ebAll = [];
+
+  logStage(
+    `[Pass 1/2] Streaming past-only features across ${N} bars (retaining ${neededIndices.size} candidate snapshots)...`,
+  );
+  const { snapshotsByTimestamp, featureConfigHash } = extractCandidateFeatureSnapshots(
+    analysisCandles,
+    neededIndices,
+    featureEngineOptions,
+  );
+  neededIndices.clear();
+
+  // Pack & write each group ONE AT A TIME to disk (zero raw price levels!) and release immediately
+  logStage('[Pass 1/2] Writing compact price-redacted binary cache (_checkpoints/cache/)...');
+  const seConfig = new StatisticalEngineConfig();
+  const fSet21 = resolveFeatureSet(CANDLE_OHLCV_STATS_V1);
+  const costModel = new ResearchCostModel(seConfig.cost);
+  const labelBuilder = new MetaLabelBuilder(costModel, {
+    label_mode: seConfig.label_mode,
+    interval_us: seConfig.interval_us,
+  });
+
+  const longMeta = packAndWriteCandidateGroup({
+    groupKey: 'long',
+    cacheDir,
+    candidates: longPatternCands,
+    candles: analysisCandles,
+    snapshotsByTimestamp,
+    featureSet21: fSet21,
+    labelBuilder,
+    horizons: cfg.all_horizons,
+    primaryHorizonForRatio: cfg.primary_horizon,
+    writeMatchIds: true,
+  });
+  longPatternCands = [];
+  if (typeof globalThis.gc === 'function') globalThis.gc();
+
+  const shortMeta = packAndWriteCandidateGroup({
+    groupKey: 'short',
+    cacheDir,
+    candidates: shortPatternCands,
+    candles: analysisCandles,
+    snapshotsByTimestamp,
+    featureSet21: fSet21,
+    labelBuilder,
+    horizons: cfg.all_horizons,
+    primaryHorizonForRatio: cfg.primary_horizon,
+    writeMatchIds: false, // identical match_id ordering to long!
+  });
+  shortPatternCands = [];
+  if (typeof globalThis.gc === 'function') globalThis.gc();
+
+  const longEbMeta = packAndWriteCandidateGroup({
+    groupKey: 'longEb',
+    cacheDir,
+    candidates: longEbCands,
+    candles: analysisCandles,
+    snapshotsByTimestamp,
+    featureSet21: fSet21,
+    labelBuilder,
+    horizons: [cfg.primary_horizon],
+    primaryHorizonForRatio: null,
+    writeMatchIds: true,
+  });
+  longEbCands = [];
+
+  const shortEbMeta = packAndWriteCandidateGroup({
+    groupKey: 'shortEb',
+    cacheDir,
+    candidates: shortEbCands,
+    candles: analysisCandles,
+    snapshotsByTimestamp,
+    featureSet21: fSet21,
+    labelBuilder,
+    horizons: [cfg.primary_horizon],
+    primaryHorizonForRatio: null,
+    writeMatchIds: false, // identical match_id ordering to longEb!
+  });
+  shortEbCands = [];
+
+  // Build Section 10 Health Check #7 base rates summary
+  const baseRates = {};
+  const severeImbalanceFlags = [];
+  for (const H of cfg.all_horizons) {
+    const lr = longMeta.horizonBaseRates[H];
+    const sr = shortMeta.horizonBaseRates[H];
+    if (lr.severe_class_imbalance) severeImbalanceFlags.push(`H${H}_LONG`);
+    if (sr.severe_class_imbalance) severeImbalanceFlags.push(`H${H}_SHORT`);
+    baseRates[`H${H}`] = { LONG: lr, SHORT: sr };
+  }
+
+  // Retain ONLY fold-0 prefix (~151k bars) & FREE the remaining ~766k candles + ~150k snapshots BEFORE Health Check #2!
+  const leakPrefixLen = Math.min(
+    N,
+    cfg.min_train_candles + cfg.max_horizon + 1 + cfg.val_window_candles + cfg.primary_horizon + 5,
+  );
+  const prefixCandles = analysisCandles.slice(0, leakPrefixLen);
+  const prefixMatches = matches.filter((m) => m.match_end_index < leakPrefixLen);
+  const prefixOrigSnaps = new Map();
+  for (const m of prefixMatches) {
+    const ts = prefixCandles[m.match_end_index].timestamps.event_time;
+    const snap = snapshotsByTimestamp.get(ts);
+    if (snap) prefixOrigSnaps.set(ts, snap);
+  }
+
+  analysisCandles.length = 0;
+  matches.length = 0;
+  snapshotsByTimestamp.clear();
+  if (typeof globalThis.gc === 'function') globalThis.gc();
+
+  // Health Check #2: model-level future-mutation zero-leakage invariance (now runs with ~700 MB RAM freed!)
+  logStage(
+    `[Pass 1/2] Running Health Check #2 (model-level future-mutation zero-leakage invariance on ${leakPrefixLen} prefix bars)...`,
+  );
+  let leakageComparedPredictions = 0;
+  let leakageCheckPassed = false;
+  {
+    const se = new StatisticalEngine(seConfig);
+    const val0Start = cfg.min_train_candles + cfg.max_horizon + 1;
+    const mutStart = Math.min(
+      leakPrefixLen - 1,
+      val0Start + Math.floor(cfg.val_window_candles / 2),
+    );
+    const mutCutoffTs = prefixCandles[mutStart].timestamps.event_time;
+    const mutatedCandles = prefixCandles.map((c, idx) => {
+      if (idx < mutStart) return c;
+      const scale = 10.0;
+      return {
+        ...c,
+        open: (Number.parseFloat(c.open) * scale).toFixed(2),
+        high: (Number.parseFloat(c.high) * scale).toFixed(2),
+        low: (Number.parseFloat(c.low) * scale).toFixed(2),
+        close: (Number.parseFloat(c.close) * scale).toFixed(2),
+      };
+    });
+    const { snapshotsByTimestamp: mutSnaps } = extractCandidateFeatureSnapshots(
+      mutatedCandles,
+      new Set(prefixMatches.map((m) => m.match_end_index)),
+      featureEngineOptions,
+    );
+    const leakWfCfg = {
+      min_train_candles: cfg.min_train_candles,
+      val_window_candles: cfg.val_window_candles,
+      max_horizon: cfg.max_horizon,
+      min_train_samples: Math.min(cfg.min_train_samples, 50),
+    };
+    const dsOrigLeak = se.generateDataset(
+      prefixMatches,
+      prefixCandles,
+      prefixOrigSnaps,
+      [cfg.primary_horizon],
+      { feature_set_version: CANDLE_OHLCV_STATS_V1 },
+    );
+    const wfLeakOrig = se.runExpandingWalkForward({
+      samples: dsOrigLeak,
+      candles: prefixCandles,
+      direction: 'LONG',
+      horizon: cfg.primary_horizon,
+      dataset_identity: devPartitionIdentity,
+      feature_set_version: CANDLE_OHLCV_STATS_V1,
+      walkForwardConfig: leakWfCfg,
+    });
+    dsOrigLeak.length = 0;
+    prefixOrigSnaps.clear();
+
+    const dsMutLeak = se.generateDataset(
+      prefixMatches,
+      mutatedCandles,
+      mutSnaps,
+      [cfg.primary_horizon],
+      { feature_set_version: CANDLE_OHLCV_STATS_V1 },
+    );
+    const wfLeakMut = se.runExpandingWalkForward({
+      samples: dsMutLeak,
+      candles: mutatedCandles,
+      direction: 'LONG',
+      horizon: cfg.primary_horizon,
+      dataset_identity: devPartitionIdentity,
+      feature_set_version: CANDLE_OHLCV_STATS_V1,
+      walkForwardConfig: leakWfCfg,
+    });
+    dsMutLeak.length = 0;
+    mutSnaps.clear();
+
+    const evalFoldOrig = wfLeakOrig.folds.find((f) => f.status === 'EVALUATED');
+    const evalFoldMut = wfLeakMut.folds.find((f) => f.status === 'EVALUATED');
+    leakageCheckPassed =
+      evalFoldOrig !== undefined &&
+      evalFoldMut !== undefined &&
+      evalFoldOrig.fold_index === evalFoldMut.fold_index &&
+      Object.is(evalFoldOrig.logistic_weights.beta0, evalFoldMut.logistic_weights.beta0) &&
+      Object.is(evalFoldOrig.ridge_weights.beta0, evalFoldMut.ridge_weights.beta0);
+
+    if (leakageCheckPassed) {
+      const pairs = [
+        [evalFoldOrig.logistic_weights.beta, evalFoldMut.logistic_weights.beta],
+        [evalFoldOrig.ridge_weights.beta, evalFoldMut.ridge_weights.beta],
+      ];
+      for (const [bA, bB] of pairs) {
+        if (bA.length !== bB.length) leakageCheckPassed = false;
+        for (let j = 0; j < bA.length; j++) {
+          if (!Object.is(bA[j], bB[j])) leakageCheckPassed = false;
+        }
+      }
+      const mutPredById = new Map(
+        wfLeakMut.logistic_predictions.map((p) => [p.candidate_id, p.p_meta]),
+      );
+      for (const p of wfLeakOrig.logistic_predictions) {
+        if (p.timestamp_us >= mutCutoffTs) continue;
+        leakageComparedPredictions++;
+        if (
+          !mutPredById.has(p.candidate_id) ||
+          !Object.is(p.p_meta, mutPredById.get(p.candidate_id))
+        ) {
+          leakageCheckPassed = false;
+        }
+      }
+      if (leakageComparedPredictions === 0) leakageCheckPassed = false;
+    }
+  }
+  prefixCandles.length = 0;
+  prefixMatches.length = 0;
+  if (typeof globalThis.gc === 'function') globalThis.gc();
+
+  const meta = {
+    schema_version: CACHE_SCHEMA_VERSION,
+    signature,
+    price_redacted: true,
+    created_at_utc: new Date().toISOString(),
+    git_commit: gitState.headCommit,
+    preregistration_sha256: actualPreregSha,
+    dataset_identity_raw: intake.manifest.dataset_identity_raw,
+    dev_partition_identity: devPartitionIdentity,
+    identity_matches_prereg: identityMatches,
+    instrument: intake.manifest.instrument,
+    interval: intake.manifest.interval,
+    total_loaded_bars: N + embargoBars,
+    analysis_bars: N,
+    embargo_bars: embargoBars,
+    first_analysis_start_utc: firstAnalysisStartUtc,
+    last_analysis_end_utc: lastAnalysisEndUtc,
+    pattern_engine_config_hash: peConfig.configHash,
+    feature_engine_config_hash: featureConfigHash,
+    statistical_engine_config_hash: seConfig.configHash,
+    all_feature_names: [...fSet21.active_features],
+    base_rates: baseRates,
+    severe_imbalance_flags: severeImbalanceFlags,
+    leakage_check: {
+      passed: leakageCheckPassed,
+      compared_predictions: leakageComparedPredictions,
+    },
+    groups: {
+      long: { count: longMeta.count, horizons: longMeta.horizons },
+      short: { count: shortMeta.count, horizons: shortMeta.horizons },
+      longEb: { count: longEbMeta.count, horizons: longEbMeta.horizons },
+      shortEb: { count: shortEbMeta.count, horizons: shortEbMeta.horizons },
+    },
+    prepare_wall_time_ms: performance.now() - t0,
+    prepare_peak_rss_mb: getPeakRssBytes() / 1048576,
   };
-  addPack(longPack, overrideNetReturns ? overrideNetReturns.LONG : longPack.byHorizon[horizon].netReturns);
-  addPack(shortPack, overrideNetReturns ? overrideNetReturns.SHORT : shortPack.byHorizon[horizon].netReturns);
-  return map;
+
+  assertNoForbiddenPriceKeys(meta);
+  writeFileAtomic(path.join(cacheDir, 'meta.json'), JSON.stringify(meta, null, 2) + '\n', 'utf8');
+
+  const cacheMb = (getDirSizeBytes(cacheDir) / 1048576).toFixed(1);
+  logStage(
+    `[Pass 1/2] Binary cache ready (${cacheMb} MB, zero raw prices) | Health Check #2 leakage passed=${leakageCheckPassed} (compared=${leakageComparedPredictions})`,
+  );
+
+  return meta;
 }
 
 export async function runPrereg001Study(options) {
   const t0 = performance.now();
   let peakRssBytes = process.memoryUsage().rss;
-  const rssTimer = setInterval(() => {
+  const samplePeak = () => {
     const cur = process.memoryUsage().rss;
     if (cur > peakRssBytes) peakRssBytes = cur;
-  }, 100);
+    return peakRssBytes;
+  };
+  const rssTimer = setInterval(samplePeak, 100);
   if (typeof rssTimer.unref === 'function') rssTimer.unref();
 
   try {
@@ -624,13 +1273,24 @@ export async function runPrereg001Study(options) {
       studyOverrides = {},
       featureEngineOptions,
       numWorkers = 2,
+      prepareOnly = false,
+      fromCache = false,
+      fresh = false,
+      cleanCheckpoints = false,
+      emitFoldProgress = true,
     } = options;
+
+    if (prepareOnly && fromCache) {
+      throw new Error('INVALID_CLI_ARGS: cannot combine --prepare-only and --from-cache');
+    }
 
     const cfg = { ...PREREG_001_DEFAULTS, ...studyOverrides };
 
     // 1. Validate paths, Git working tree hygiene, PREREG-001 hash, & LOCKED holdout seal
     const { resolvedDir, resolvedOut } = validateIntakePaths({ dir, out, repoRoot });
-    validateDirectoryEntries(resolvedDir);
+    if (!fromCache) {
+      validateDirectoryEntries(resolvedDir);
+    }
 
     const gitState = getGitState(repoRoot);
     if (!gitState.isClean && !allowDirtyForSyntheticTest) {
@@ -655,282 +1315,89 @@ export async function runPrereg001Study(options) {
     }
 
     const targetDatasetIdRaw = expectedDatasetIdentityRaw ?? lock.dataset_identity_raw;
-
-    // 2. Stream DEV CSVs with hold-out seal active
-    logStage(`Loading DEV CSV directory "${resolvedDir}"...`, t0);
-    const adapter = new ExchangeKlineCsvAdapter({
-      interval: '1m',
-      holdoutLockPath: lockPath,
+    const signature = makeRunSignature({
+      gitCommit: gitState.headCommit,
+      datasetIdentityRaw: targetDatasetIdRaw,
+      preregSha: actualPreregSha,
+      cfg,
     });
-    const intake = await adapter.loadDirectory(resolvedDir);
 
-    const identityMatches = intake.manifest.dataset_identity_raw === targetDatasetIdRaw;
-    if (!identityMatches) {
-      throw new Error(
-        `DATASET_IDENTITY_MISMATCH: loaded "${intake.manifest.dataset_identity_raw}" !== expected "${targetDatasetIdRaw}"`,
-      );
+    const checkpointsRoot = path.join(resolvedOut, '_checkpoints');
+    const cacheDir = path.join(checkpointsRoot, 'cache');
+    const stagesDir = path.join(checkpointsRoot, 'stages');
+    const progressLogPath = path.join(resolvedOut, 'progress.log');
+
+    if (fresh && fs.existsSync(checkpointsRoot)) {
+      fs.rmSync(checkpointsRoot, { recursive: true, force: true });
     }
+    fs.mkdirSync(resolvedOut, { recursive: true });
+    const logStage = makeLogger(t0, progressLogPath);
 
-    // Slice strictly < lock.dev_end_time_us_exclusive (embargo day 2026-07-31 excluded completely!)
-    const devEndUs = lock.dev_end_time_us_exclusive;
-    const holdStartUs = lock.holdout_start_time_us_inclusive;
-    const analysisCandles = [];
-    let embargoBars = 0;
-    for (let i = 0; i < intake.candles.length; i++) {
-      const c = intake.candles[i];
-      if (c.start_time >= holdStartUs) {
-        throw new Error(`HOLDOUT_CANDLE_DETECTED_IN_DEV: start_time=${c.start_time}`);
-      }
-      if (c.start_time < devEndUs) {
-        analysisCandles.push(c);
+    // Load or build compact binary cache
+    const metaPath = path.join(cacheDir, 'meta.json');
+    let meta = null;
+    if (fs.existsSync(metaPath)) {
+      const candidateMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      if (
+        candidateMeta.schema_version === CACHE_SCHEMA_VERSION &&
+        candidateMeta.signature === signature &&
+        candidateMeta.git_commit === gitState.headCommit &&
+        candidateMeta.dataset_identity_raw === targetDatasetIdRaw &&
+        candidateMeta.preregistration_sha256 === actualPreregSha
+      ) {
+        meta = candidateMeta;
+        logStage(
+          `Reusing verified binary cache (${(getDirSizeBytes(cacheDir) / 1048576).toFixed(1)} MB, commit=${meta.git_commit.slice(0, 8)})`,
+        );
+      } else if (fromCache) {
+        throw new Error(
+          `STALE_OR_MISMATCHED_CACHE: existing cache signature/commit/dataset mismatch. Re-run with --prepare-only --fresh.`,
+        );
       } else {
-        embargoBars++;
+        logStage('Existing binary cache signature mismatch — regenerating cache...');
+        fs.rmSync(checkpointsRoot, { recursive: true, force: true });
       }
-    }
-    intake.candles.length = 0; // release outer array
-
-    const N = analysisCandles.length;
-    if (N <= cfg.min_train_candles + cfg.max_horizon + 10) {
-      throw new Error(`INSUFFICIENT_ANALYSIS_BARS: N=${N}`);
-    }
-
-    const devPartitionIdentity = computePartitionDatasetIdentity({
-      dataset_identity_raw: intake.manifest.dataset_identity_raw,
-      partition: 'DEV',
-      start_time_us_inclusive: analysisCandles[0].start_time,
-      end_time_us_exclusive: devEndUs,
-      excluded_holdout_sha256: createHash('sha256')
-        .update(lock.holdout_files.map((f) => `${f.filename}:${f.sha256_raw}`).join('\n'))
-        .digest('hex'),
-    });
-
-    // 3. System 1 Pattern matching + EveryBar stride=H candidates
-    logStage(`Running System 1 PatternEngine & EveryBar stride=${cfg.primary_horizon} on ${N} analysis bars (${embargoBars} embargo bars held out)...`, t0);
-    const peConfig = new PatternEngineConfig();
-    const pe = new PatternEngine(peConfig);
-    const matches = pe.processBatch(analysisCandles);
-
-    const candBuilder = new MetaLabelCandidateBuilder();
-    const longPatternCands = new Array(matches.length);
-    const shortPatternCands = new Array(matches.length);
-    const neededIndices = new Set();
-
-    for (let i = 0; i < matches.length; i++) {
-      const [lc, sc] = candBuilder.buildCandidates(matches[i]);
-      longPatternCands[i] = lc;
-      shortPatternCands[i] = sc;
-      neededIndices.add(lc.candidate_candle_index);
-    }
-
-    const ebBuilder = new EveryBarCandidateBuilder();
-    const ebAll = ebBuilder.buildCandidatesWithStride(analysisCandles, { stride: cfg.primary_horizon });
-    const longEbCands = [];
-    const shortEbCands = [];
-    for (const c of ebAll) {
-      neededIndices.add(c.candidate_candle_index);
-      if (c.direction === 'LONG') longEbCands.push(c);
-      else shortEbCands.push(c);
-    }
-
-    // 4. Streaming feature extraction (retains ONLY neededIndices -> saves >1.1 GB RAM!)
-    logStage(`Streaming past-only features across ${N} bars (retaining ${neededIndices.size} candidate snapshots)...`, t0);
-    const { snapshotsByTimestamp, featureConfigHash } = extractCandidateFeatureSnapshots(
-      analysisCandles,
-      neededIndices,
-      featureEngineOptions,
-    );
-
-    // 5. Model-level zero-leakage health check (#2) directly on a real fold-0 prefix BEFORE releasing candles
-    //    Isolated inside a block scope so prefix/mutated arrays & snapshots (~200 MB) are eligible for immediate GC.
-    logStage('Running Health Check #2 (model-level future-mutation zero-leakage invariance)...', t0);
-    const seConfig = new StatisticalEngineConfig();
-    let leakageComparedPredictions = 0;
-    let leakageCheckPassed = false;
-    {
-      const se = new StatisticalEngine(seConfig);
-      const leakPrefixLen = Math.min(
-        N,
-        cfg.min_train_candles + cfg.max_horizon + 1 + cfg.val_window_candles + cfg.primary_horizon + 5,
+    } else if (fromCache) {
+      throw new Error(
+        `CACHE_NOT_FOUND: "${metaPath}" does not exist. Run with --prepare-only first.`,
       );
-      const prefixCandles = analysisCandles.slice(0, leakPrefixLen);
-      const prefixMatches = matches.filter((m) => m.match_end_index < leakPrefixLen);
-      const val0Start = cfg.min_train_candles + cfg.max_horizon + 1;
-      // Mutate strictly AFTER the first half of validation window 0: training weights (labels end
-      // before val0Start) and predictions for candidates before mutStart must be bit-identical.
-      const mutStart = Math.min(leakPrefixLen - 1, val0Start + Math.floor(cfg.val_window_candles / 2));
-      const mutCutoffTs = prefixCandles[mutStart].timestamps.event_time;
-      const mutatedCandles = prefixCandles.map((c, idx) => {
-        if (idx < mutStart) return c;
-        const scale = 10.0;
-        return {
-          ...c,
-          open: (Number.parseFloat(c.open) * scale).toFixed(2),
-          high: (Number.parseFloat(c.high) * scale).toFixed(2),
-          low: (Number.parseFloat(c.low) * scale).toFixed(2),
-          close: (Number.parseFloat(c.close) * scale).toFixed(2),
-        };
-      });
-      const { snapshotsByTimestamp: mutSnaps } = extractCandidateFeatureSnapshots(
-        mutatedCandles,
-        new Set(prefixMatches.map((m) => m.match_end_index)),
+    }
+
+    if (!meta) {
+      meta = await prepareBinaryCache({
+        resolvedDir,
+        cacheDir,
+        lockPath,
+        lock,
+        actualPreregSha,
+        targetDatasetIdRaw,
+        gitState,
+        cfg,
         featureEngineOptions,
-      );
-      const dsOrigLeak = se.generateDataset(prefixMatches, prefixCandles, snapshotsByTimestamp, [cfg.primary_horizon], {
-        feature_set_version: CANDLE_OHLCV_STATS_V1,
+        signature,
+        logStage,
+        getPeakRssBytes: samplePeak,
+        t0,
       });
-      const dsMutLeak = se.generateDataset(prefixMatches, mutatedCandles, mutSnaps, [cfg.primary_horizon], {
-        feature_set_version: CANDLE_OHLCV_STATS_V1,
-      });
-      const wfLeakOrig = se.runExpandingWalkForward({
-        samples: dsOrigLeak,
-        candles: prefixCandles,
-        direction: 'LONG',
-        horizon: cfg.primary_horizon,
-        dataset_identity: devPartitionIdentity,
-        feature_set_version: CANDLE_OHLCV_STATS_V1,
-        walkForwardConfig: {
-          min_train_candles: cfg.min_train_candles,
-          val_window_candles: cfg.val_window_candles,
-          max_horizon: cfg.max_horizon,
-          min_train_samples: Math.min(cfg.min_train_samples, 50),
-        },
-      });
-      const wfLeakMut = se.runExpandingWalkForward({
-        samples: dsMutLeak,
-        candles: mutatedCandles,
-        direction: 'LONG',
-        horizon: cfg.primary_horizon,
-        dataset_identity: devPartitionIdentity,
-        feature_set_version: CANDLE_OHLCV_STATS_V1,
-        walkForwardConfig: {
-          min_train_candles: cfg.min_train_candles,
-          val_window_candles: cfg.val_window_candles,
-          max_horizon: cfg.max_horizon,
-          min_train_samples: Math.min(cfg.min_train_samples, 50),
-        },
-      });
-      const evalFoldOrig = wfLeakOrig.folds.find((f) => f.status === 'EVALUATED');
-      const evalFoldMut = wfLeakMut.folds.find((f) => f.status === 'EVALUATED');
-      leakageCheckPassed =
-        evalFoldOrig !== undefined &&
-        evalFoldMut !== undefined &&
-        evalFoldOrig.fold_index === evalFoldMut.fold_index &&
-        Object.is(evalFoldOrig.logistic_weights.beta0, evalFoldMut.logistic_weights.beta0) &&
-        Object.is(evalFoldOrig.ridge_weights.beta0, evalFoldMut.ridge_weights.beta0);
-      if (leakageCheckPassed) {
-        const pairs = [
-          [evalFoldOrig.logistic_weights.beta, evalFoldMut.logistic_weights.beta],
-          [evalFoldOrig.ridge_weights.beta, evalFoldMut.ridge_weights.beta],
-        ];
-        for (const [bA, bB] of pairs) {
-          if (bA.length !== bB.length) leakageCheckPassed = false;
-          for (let j = 0; j < bA.length; j++) {
-            if (!Object.is(bA[j], bB[j])) leakageCheckPassed = false;
-          }
-        }
-        // Every validation prediction for candidates strictly before the mutation point must be bit-identical
-        const mutPredById = new Map(wfLeakMut.logistic_predictions.map((p) => [p.candidate_id, p.p_meta]));
-        for (const p of wfLeakOrig.logistic_predictions) {
-          if (p.timestamp_us >= mutCutoffTs) continue;
-          leakageComparedPredictions++;
-          if (!mutPredById.has(p.candidate_id) || !Object.is(p.p_meta, mutPredById.get(p.candidate_id))) {
-            leakageCheckPassed = false;
-          }
-        }
-        if (leakageComparedPredictions === 0) leakageCheckPassed = false; // anti-vacuous guard
-      }
-      mutSnaps.clear();
-    }
-    if (typeof globalThis.gc === 'function') globalThis.gc();
-
-    // 6. Pack compact SharedArrayBuffer structures & FREE 800 MB of candle/snapshot JS objects!
-    logStage('Packing SharedArrayBuffers across horizons {1, 5, 15, 60} and freeing raw candle objects...', t0);
-    const eventTimesSab = new SharedArrayBuffer(N * Float64Array.BYTES_PER_ELEMENT);
-    const eventTimesUs = new Float64Array(eventTimesSab);
-    for (let i = 0; i < N; i++) eventTimesUs[i] = analysisCandles[i].timestamps.event_time;
-
-    const firstAnalysisStartUtc = formatEpochUsUtc(analysisCandles[0].start_time);
-    const lastAnalysisEndUtc = formatEpochUsUtc(analysisCandles[N - 1].end_time);
-
-    const fSet21 = resolveFeatureSet(CANDLE_OHLCV_STATS_V1);
-    const costModel = new ResearchCostModel(seConfig.cost);
-    const labelBuilder = new MetaLabelBuilder(costModel, {
-      label_mode: seConfig.label_mode,
-      interval_us: seConfig.interval_us,
-    });
-
-    const longPack = packCandidateDirectionGroup({
-      candidates: longPatternCands,
-      candles: analysisCandles,
-      snapshotsByTimestamp,
-      featureSet21: fSet21,
-      labelBuilder,
-      horizons: cfg.all_horizons,
-    });
-    const shortPack = packCandidateDirectionGroup({
-      candidates: shortPatternCands,
-      candles: analysisCandles,
-      snapshotsByTimestamp,
-      featureSet21: fSet21,
-      labelBuilder,
-      horizons: cfg.all_horizons,
-    });
-    const longEbPack = packCandidateDirectionGroup({
-      candidates: longEbCands,
-      candles: analysisCandles,
-      snapshotsByTimestamp,
-      featureSet21: fSet21,
-      labelBuilder,
-      horizons: [cfg.primary_horizon],
-    });
-    const shortEbPack = packCandidateDirectionGroup({
-      candidates: shortEbCands,
-      candles: analysisCandles,
-      snapshotsByTimestamp,
-      featureSet21: fSet21,
-      labelBuilder,
-      horizons: [cfg.primary_horizon],
-    });
-
-    // Release large JS heap structures before spawning workers!
-    analysisCandles.length = 0;
-    matches.length = 0;
-    longPatternCands.length = 0;
-    shortPatternCands.length = 0;
-    ebAll.length = 0;
-    longEbCands.length = 0;
-    shortEbCands.length = 0;
-    snapshotsByTimestamp.clear();
-    if (typeof globalThis.gc === 'function') globalThis.gc();
-
-    // Compute Section 10 Health Check #7: Base rates M = 1 per horizon & direction
-    const baseRates = {};
-    const severeImbalanceFlags = [];
-    for (const H of cfg.all_horizons) {
-      baseRates[`H${H}`] = {};
-      for (const [dir, pack] of [['LONG', longPack], ['SHORT', shortPack]]) {
-        const hObj = pack.byHorizon[H];
-        let validCnt = 0;
-        let posCnt = 0;
-        for (let i = 0; i < pack.count; i++) {
-          if (pack.featValid[i] === 1 && hObj.lValView[i] === 1) {
-            validCnt++;
-            if (hObj.binView[i] === 1) posCnt++;
-          }
-        }
-        const rate = validCnt > 0 ? posCnt / validCnt : 0;
-        const severe = validCnt > 0 && (rate < 0.05 || rate > 0.95);
-        if (severe) severeImbalanceFlags.push(`H${H}_${dir}`);
-        baseRates[`H${H}`][dir] = {
-          valid_samples: validCnt,
-          positive_count: posCnt,
-          base_rate: rate,
-          base_rate_pct: rate * 100,
-          severe_class_imbalance: severe,
-        };
-      }
     }
 
+    if (prepareOnly) {
+      return {
+        prepared: true,
+        cacheDir,
+        meta,
+        progressLogPath,
+      };
+    }
+
+    // -------------------------------------------------------------------------
+    // Pass 2: Zero-swap checkpointed walk-forward execution from binary cache
+    // -------------------------------------------------------------------------
+    fs.mkdirSync(stagesDir, { recursive: true });
+    const N = meta.analysis_bars;
+    const allFeatureNames = meta.all_feature_names;
+    const numFeat = allFeatureNames.length;
+    const seConfig = new StatisticalEngineConfig();
     const wfConfig = {
       min_train_candles: cfg.min_train_candles,
       val_window_candles: cfg.val_window_candles,
@@ -939,468 +1406,803 @@ export async function runPrereg001Study(options) {
       label_mode: seConfig.label_mode,
     };
 
+    const eventTimesSab = readBinToSab(
+      path.join(cacheDir, 'event_times_us.bin'),
+      N * Float64Array.BYTES_PER_ELEMENT,
+    );
+    const eventTimesUs = new Float64Array(eventTimesSab);
     const firstValCandleIdx = cfg.min_train_candles + cfg.max_horizon + 1;
     const numScheduledFolds = Math.floor((N - firstValCandleIdx) / cfg.val_window_candles);
     const lastValCandleIdx = firstValCandleIdx + numScheduledFolds * cfg.val_window_candles - 1;
     const oosStartUs = eventTimesUs[firstValCandleIdx];
     const oosEndUs = eventTimesUs[lastValCandleIdx];
 
-    const pool = new WorkerPool(numWorkers);
-    const makeJobPayload = (pack, direction, horizon, featureSetVersion, customLabels, plantedOpts) => {
-      const hObj = customLabels ?? pack.byHorizon[horizon];
-      return {
-        totalCandles: N,
-        eventTimesSab,
-        allFeatureNames: pack.allFeatureNames,
-        featureSetVersion,
-        direction,
-        horizon,
-        datasetIdentity: devPartitionIdentity,
-        walkForwardConfig: wfConfig,
-        candidateIds: pack.candidateIds,
-        matchIds: pack.matchIds,
-        patternIds: pack.patternIds,
-        instrument: pack.instrument,
-        interval: pack.interval,
-        candleIndicesSab: pack.candleIndicesSab,
-        timestampsSab: pack.timestampsSab,
-        flatFeaturesSab: pack.flatFeaturesSab,
-        featValidSab: pack.featValidSab,
-        featInvalidCodeSab: pack.featInvalidCodeSab,
-        binLabelsSab: hObj.binSab,
-        contTargetsSab: hObj.contSab,
-        labelValidSab: hObj.lValSab,
-        labelExclCodeSab: hObj.lCodeSab,
-        ...plantedOpts,
-      };
-    };
+    const pool = new WorkerPool(numWorkers, (prog) => {
+      if (!emitFoldProgress) return;
+      logStage(
+        `[${prog.stageLabel} H=${prog.horizon} ${prog.direction}] fold ${prog.foldIndex}/${prog.totalFolds} (train=${prog.trainCount}, val=${prog.valCount}) ${prog.foldSec.toFixed(2)}s`,
+      );
+    });
 
-    const runPair = async (lPack, sPack, horizon, featureSetVersion, customLabels, plantedOpts) => {
-      const [longRes, shortRes] = await Promise.all([
-        pool.runTask(makeJobPayload(lPack, 'LONG', horizon, featureSetVersion, customLabels?.LONG, plantedOpts)),
-        pool.runTask(makeJobPayload(sPack, 'SHORT', horizon, featureSetVersion, customLabels?.SHORT, plantedOpts)),
-      ]);
-      return { longRes, shortRes };
-    };
+    const makeJobPayload = (
+      stageLabel,
+      pack,
+      direction,
+      horizon,
+      featureSetVersion,
+      hObj,
+      plantedOpts,
+    ) => ({
+      stageLabel,
+      totalCandles: N,
+      eventTimesSab,
+      allFeatureNames,
+      featureSetVersion,
+      direction,
+      horizon,
+      datasetIdentity: meta.dev_partition_identity,
+      walkForwardConfig: wfConfig,
+      candidateIds: pack.candidateIds,
+      candleIndicesSab: pack.candleIndicesSab,
+      flatFeaturesSab: pack.flatFeaturesSab,
+      binLabelsSab: hObj.binSab,
+      contTargetsSab: hObj.contSab,
+      labelValidSab: hObj.lValSab,
+      emitProgress: emitFoldProgress,
+      ...plantedOpts,
+    });
 
     try {
-      // 7. Primary Confirmatory Run #1 (H = 15, 21 features)
-      logStage(`Running Primary Walk-Forward #1 (H=${cfg.primary_horizon}, ${CANDLE_OHLCV_STATS_V1}) on ${numWorkers} workers...`, t0);
-      const primaryRun1 = await runPair(longPack, shortPack, cfg.primary_horizon, CANDLE_OHLCV_STATS_V1);
-
-      // 8. Determinism Rerun (#3): exact second run of primary H = 15 (scoped for immediate GC)
-      logStage('Running Health Check #3 (second identical run determinism verification)...', t0);
-      let determinismPassed = false;
-      {
-        const primaryRun2 = await runPair(longPack, shortPack, cfg.primary_horizon, CANDLE_OHLCV_STATS_V1);
-        determinismPassed =
-          primaryRun1.longRes.fold_manifest_hash === primaryRun2.longRes.fold_manifest_hash &&
-          primaryRun1.shortRes.fold_manifest_hash === primaryRun2.shortRes.fold_manifest_hash &&
-          primaryRun1.longRes.predictions_sha256 === primaryRun2.longRes.predictions_sha256 &&
-          primaryRun1.shortRes.predictions_sha256 === primaryRun2.shortRes.predictions_sha256;
-      }
-      if (typeof globalThis.gc === 'function') globalThis.gc();
-
-      // Coverage partition check (#4)
-      const coveragePassed =
-        primaryRun1.longRes.coverage_partition_valid === true &&
-        primaryRun1.shortRes.coverage_partition_valid === true;
-
-      // Primary causal selection
-      const primaryMetaMap = buildCandidateMetaMap(longPack, shortPack, cfg.primary_horizon);
-      const primarySelection = selectCausalTrades({
-        horizon: cfg.primary_horizon,
-        quantile: 0.9,
-        minTradesPerFoldForConsistency: cfg.min_trades_per_fold_consistency,
-        foldThresholds: {
-          LONG: new Map(primaryRun1.longRes.fold_thresholds),
-          SHORT: new Map(primaryRun1.shortRes.fold_thresholds),
-        },
-        longPredictions: primaryRun1.longRes.logistic_predictions,
-        shortPredictions: primaryRun1.shortRes.logistic_predictions,
-        candidateMeta: primaryMetaMap,
-      });
-
-      const primaryBoot = computeUtcBlockBootstrap({
-        trades: primarySelection.selected_trades,
-        oosStartUs,
-        oosEndUs,
-        blockDays: cfg.bootstrap_block_days,
-        replicates: cfg.bootstrap_replicates,
-        seed: cfg.bootstrap_seed,
-      });
-
-      // Success rate (precision after cost) 5-day UTC block bootstrap CI
-      const primaryWinBoot = computeUtcBlockBootstrap({
-        trades: primarySelection.selected_trades.map((t) => ({
-          timestamp_us: t.timestamp_us,
-          net_return: t.net_return > 0 ? 1 : 0,
-        })),
-        oosStartUs,
-        oosEndUs,
-        blockDays: cfg.bootstrap_block_days,
-        replicates: cfg.bootstrap_replicates,
-        seed: cfg.bootstrap_seed,
-      });
-
-      // 9. Health Check #5: Block Label-Shuffle Null (block = 61 >= 61) on real features
-      logStage(`Running Health Check #5 (block=${cfg.label_shuffle_block_size} label-shuffle null on real features)...`, t0);
-      const shuffledBuffers = buildBlockShuffledLabelBuffers(
-        longPack,
-        shortPack,
-        cfg.primary_horizon,
-        cfg.label_shuffle_block_size,
-        42,
+      // Load PatternEngine LONG/SHORT base packs ONLY if any pattern stage is not yet cached
+      const needPrimary = !readStageCheckpoint(stagesDir, '02_primary_h15', signature);
+      const needDet = !readStageCheckpoint(stagesDir, '03_determinism_h15', signature);
+      const needNull = !readStageCheckpoint(stagesDir, '04_null_h15', signature);
+      const needPlanted = !readStageCheckpoint(stagesDir, '05_planted_40bps', signature);
+      const needOhlcv = !readStageCheckpoint(stagesDir, '06_ohlcv_only_h15', signature);
+      const needExpList = cfg.exploratory_horizons.filter(
+        (h) => !readStageCheckpoint(stagesDir, `08_exp_H${h}`, signature),
       );
-      const nullRun = await runPair(
-        longPack,
-        shortPack,
-        cfg.primary_horizon,
-        CANDLE_OHLCV_STATS_V1,
-        shuffledBuffers,
-      );
-      const nullMetaMap = buildCandidateMetaMap(longPack, shortPack, cfg.primary_horizon, {
-        LONG: shuffledBuffers.LONG.netReturns,
-        SHORT: shuffledBuffers.SHORT.netReturns,
-      });
-      const nullSelection = selectCausalTrades({
-        horizon: cfg.primary_horizon,
-        quantile: 0.9,
-        minTradesPerFoldForConsistency: cfg.min_trades_per_fold_consistency,
-        foldThresholds: {
-          LONG: new Map(nullRun.longRes.fold_thresholds),
-          SHORT: new Map(nullRun.shortRes.fold_thresholds),
-        },
-        longPredictions: nullRun.longRes.logistic_predictions,
-        shortPredictions: nullRun.shortRes.logistic_predictions,
-        candidateMeta: nullMetaMap,
-      });
-      const nullBoot = computeUtcBlockBootstrap({
-        trades: nullSelection.selected_trades,
-        oosStartUs,
-        oosEndUs,
-        blockDays: cfg.bootstrap_block_days,
-        replicates: cfg.bootstrap_replicates,
-        seed: cfg.bootstrap_seed,
-      });
-      // Null passes iff shuffled labels do NOT trigger a false positive edge (95% CI lower bound <= 0)
-      const labelShuffleNullPassed = nullBoot.ci_lower_95 <= 0;
+      const needAnyPattern =
+        needPrimary || needDet || needNull || needPlanted || needOhlcv || needExpList.length > 0;
 
-      // 10. Health Check #6: Planted Signal Power Curve (+2, +5, +10, +20, +40 bps x 20 seeds -> MDE) + end-to-end +40 bps model refit check
-      logStage('Running Health Check #6 (planted-signal MDE power curve +2..+40 bps x 20 seeds + end-to-end +40 bps model refit)...', t0);
-      const mdePower = evaluateEmpiricalVolatilityMde({
-        selectedTrades: primarySelection.selected_trades,
-        oosStartUs,
-        oosEndUs,
-        bpsLevels: cfg.planted_bps_levels,
-        seedsPerLevel: cfg.planted_seeds_per_level,
-        blockDays: cfg.bootstrap_block_days,
-        bootstrapReplicates: Math.min(2_000, cfg.bootstrap_replicates),
-      });
-
-      const logRetColIdx = longPack.allFeatureNames.indexOf('log_return');
-      logStage('Queuing +40 bps planted-signal model refit alongside Mandatory Comparator #3 (ohlcv-only-v1.0.0) across workers...', t0);
-      const [plantedRefit, ohlcvLongRes, ohlcvShortRes] = await Promise.all([
-        pool.runTask(
-          makeJobPayload(longPack, 'LONG', cfg.primary_horizon, CANDLE_OHLCV_STATS_V1, undefined, {
-            plantedFeatureColIdx: logRetColIdx,
-            plantedDelta: 0.0040, // +40 bps
-            plantedRoundTripCostApprox: 0.0012,
-          }),
-        ),
-        pool.runTask(makeJobPayload(longPack, 'LONG', cfg.primary_horizon, OHLCV_ONLY_V1)),
-        pool.runTask(makeJobPayload(shortPack, 'SHORT', cfg.primary_horizon, OHLCV_ONLY_V1)),
-      ]);
-      const plantedModelCheckPassed =
-        plantedRefit.classification_metrics.roc_auc !== null &&
-        plantedRefit.classification_metrics.roc_auc > 0.55;
-
-      const allHealthChecksPassed =
-        identityMatches &&
-        leakageCheckPassed &&
-        determinismPassed &&
-        coveragePassed &&
-        labelShuffleNullPassed &&
-        plantedModelCheckPassed;
-
-      const ohlcvOnlySelection = selectCausalTrades({
-        horizon: cfg.primary_horizon,
-        quantile: 0.9,
-        minTradesPerFoldForConsistency: cfg.min_trades_per_fold_consistency,
-        foldThresholds: {
-          LONG: new Map(ohlcvLongRes.fold_thresholds),
-          SHORT: new Map(ohlcvShortRes.fold_thresholds),
-        },
-        longPredictions: ohlcvLongRes.logistic_predictions,
-        shortPredictions: ohlcvShortRes.logistic_predictions,
-        candidateMeta: primaryMetaMap,
-      });
-
-      // Random Selection Comparator (100 seeds)
-      logStage('Evaluating Random Selection (100 seeds) & Random Direction (100 seeds) comparators + paired 5-day UTC block bootstraps...', t0);
-      const longPoolByFold = new Map();
-      for (const p of primaryRun1.longRes.logistic_predictions) {
-        const meta = primaryMetaMap.get(p.candidate_id);
-        if (!meta || meta.net_return === null) continue;
-        let arr = longPoolByFold.get(p.fold_index);
-        if (!arr) { arr = []; longPoolByFold.set(p.fold_index, arr); }
-        arr.push({ match_id: meta.match_id, timestamp_us: p.timestamp_us, net_return: meta.net_return });
-      }
-      const shortPoolByFold = new Map();
-      for (const p of primaryRun1.shortRes.logistic_predictions) {
-        const meta = primaryMetaMap.get(p.candidate_id);
-        if (!meta || meta.net_return === null) continue;
-        let arr = shortPoolByFold.get(p.fold_index);
-        if (!arr) { arr = []; shortPoolByFold.set(p.fold_index, arr); }
-        arr.push({ match_id: meta.match_id, timestamp_us: p.timestamp_us, net_return: meta.net_return });
-      }
-      const randSelFoldInputs = primarySelection.per_fold.map((pf) => ({
-        fold_index: pf.fold_index,
-        selected_long_count: pf.long_pre_abstain_selected,
-        selected_short_count: pf.short_pre_abstain_selected,
-        long_pool: longPoolByFold.get(pf.fold_index) ?? [],
-        short_pool: shortPoolByFold.get(pf.fold_index) ?? [],
-      }));
-      const randSelResult = evaluateRandomSelectionComparator({
-        folds: randSelFoldInputs,
-        numSeeds: cfg.random_comparator_seeds,
-      });
-      const diffVsRandSelBoot = computePairedUtcBlockBootstrapDiff({
-        primaryTrades: primarySelection.selected_trades,
-        comparatorDailySums: randSelResult.averaged_daily_aggregates,
-        comparatorPointMean: randSelResult.mean_net_return,
-        oosStartUs,
-        oosEndUs,
-        blockDays: cfg.bootstrap_block_days,
-        replicates: cfg.bootstrap_replicates,
-        seed: cfg.bootstrap_seed,
-      });
-
-      // Random Direction Comparator (100 seeds)
-      const matchIndexByMatchId = new Map();
-      for (let i = 0; i < longPack.count; i++) matchIndexByMatchId.set(longPack.matchIds[i], i);
-      const selectedMatchesForRandDir = primarySelection.selected_trades.map((t) => {
-        const mIdx = matchIndexByMatchId.get(t.match_id);
-        return {
-          match_id: t.match_id,
-          timestamp_us: t.timestamp_us,
-          long_net_return: longPack.byHorizon[cfg.primary_horizon].netReturns[mIdx],
-          short_net_return: shortPack.byHorizon[cfg.primary_horizon].netReturns[mIdx],
-        };
-      });
-      const randDirResult = evaluateRandomDirectionComparator({
-        selectedMatches: selectedMatchesForRandDir,
-        numSeeds: cfg.random_comparator_seeds,
-      });
-      const diffVsRandDirBoot = computePairedUtcBlockBootstrapDiff({
-        primaryTrades: primarySelection.selected_trades,
-        comparatorDailySums: randDirResult.averaged_daily_aggregates,
-        comparatorPointMean: randDirResult.mean_net_return,
-        oosStartUs,
-        oosEndUs,
-        blockDays: cfg.bootstrap_block_days,
-        replicates: cfg.bootstrap_replicates,
-        seed: cfg.bootstrap_seed,
-      });
-
-      // Unfiltered System 1 OOS reference
-      let unfiltSum = 0, unfiltCnt = 0, unfiltWins = 0;
-      for (const [, poolArr] of longPoolByFold) {
-        for (const x of poolArr) { unfiltSum += x.net_return; unfiltCnt++; if (x.net_return > 0) unfiltWins++; }
-      }
-      for (const [, poolArr] of shortPoolByFold) {
-        for (const x of poolArr) { unfiltSum += x.net_return; unfiltCnt++; if (x.net_return > 0) unfiltWins++; }
+      let longPack = null;
+      let shortPack = null;
+      if (needAnyPattern) {
+        logStage(
+          `[Pass 2/2] Loading cached System 1 base buffers (${meta.groups.long.count} matches/dir, ${numFeat} features)...`,
+        );
+        longPack = loadCachedGroupBase(cacheDir, 'long', meta.groups.long.count, numFeat);
+        shortPack = loadCachedGroupBase(
+          cacheDir,
+          'short',
+          meta.groups.short.count,
+          numFeat,
+          longPack.matchIds,
+        );
       }
 
-      // Every-bar stride=15 System 1 ablation reference
-      logStage(`Running Reference Ablation (EveryBar stride=${cfg.primary_horizon}, System 2 without System 1)...`, t0);
-      const ebRun = await runPair(longEbPack, shortEbPack, cfg.primary_horizon, CANDLE_OHLCV_STATS_V1);
-      const ebMetaMap = buildCandidateMetaMap(longEbPack, shortEbPack, cfg.primary_horizon);
-      const ebSelection = selectCausalTrades({
-        horizon: cfg.primary_horizon,
-        quantile: 0.9,
-        minTradesPerFoldForConsistency: Math.min(10, cfg.min_trades_per_fold_consistency),
-        foldThresholds: {
-          LONG: new Map(ebRun.longRes.fold_thresholds),
-          SHORT: new Map(ebRun.shortRes.fold_thresholds),
-        },
-        longPredictions: ebRun.longRes.logistic_predictions,
-        shortPredictions: ebRun.shortRes.logistic_predictions,
-        candidateMeta: ebMetaMap,
-      });
-
-      // 12. Cost Stress Grid (Section 10 — without retraining, prices never exported!)
-      const candIdxLookupLong = new Map(longPack.candidateIds.map((id, i) => [id, i]));
-      const candIdxLookupShort = new Map(shortPack.candidateIds.map((id, i) => [id, i]));
-      const stressInputs = primarySelection.selected_trades.map((t) => {
-        if (t.direction === 'LONG') {
-          const idx = candIdxLookupLong.get(t.candidate_id);
-          return {
-            direction: 'LONG',
-            base_entry_price: longPack.byHorizon[cfg.primary_horizon].entryPrices[idx],
-            base_exit_price: longPack.byHorizon[cfg.primary_horizon].exitPrices[idx],
-          };
-        }
-        const idx = candIdxLookupShort.get(t.candidate_id);
-        return {
-          direction: 'SHORT',
-          base_entry_price: shortPack.byHorizon[cfg.primary_horizon].entryPrices[idx],
-          base_exit_price: shortPack.byHorizon[cfg.primary_horizon].exitPrices[idx],
-        };
-      });
-      const costStress = evaluateCostStressGrid(stressInputs, seConfig.cost);
-
-      // 13. Calibration Tables (10 deciles across all labeled OOS predictions & across selected trades)
-      const allOosObs = [];
-      for (const p of primaryRun1.longRes.logistic_predictions) {
-        const meta = primaryMetaMap.get(p.candidate_id);
-        if (meta && meta.net_return !== null) allOosObs.push({ p_meta: p.p_meta, net_return: meta.net_return });
+      // Load primary horizon label buffers once while running stages 02..06
+      const needPrimaryLabels = needPrimary || needDet || needNull || needPlanted || needOhlcv;
+      let lHPrim = null;
+      let sHPrim = null;
+      if (needPrimaryLabels) {
+        lHPrim = loadCachedHorizonLabels(
+          cacheDir,
+          'long',
+          longPack.count,
+          cfg.primary_horizon,
+          needPrimary,
+        );
+        sHPrim = loadCachedHorizonLabels(
+          cacheDir,
+          'short',
+          shortPack.count,
+          cfg.primary_horizon,
+          needPrimary,
+        );
       }
-      for (const p of primaryRun1.shortRes.logistic_predictions) {
-        const meta = primaryMetaMap.get(p.candidate_id);
-        if (meta && meta.net_return !== null) allOosObs.push({ p_meta: p.p_meta, net_return: meta.net_return });
-      }
-      const oosDecileCalibration = buildDecileCalibrationTable(allOosObs, 10);
-      const selectedDecileCalibration = buildDecileCalibrationTable(
-        primarySelection.selected_trades.map((t) => ({ p_meta: t.p_meta, net_return: t.net_return })),
-        10,
-      );
 
-      // 14. Exploratory Family (Section 11): H in {1, 5, 60}, separate LONG/SHORT H=15, EveryBar ablation, Ridge rank correlation + BH-FDR 5%
-      const exploratoryHorizons = {};
-      const exploratoryTests = [];
+      // Stage 02: Primary Confirmatory H=15 (21 feat) + comparators + cost stress + calibration + Ridge corr + MDE
+      let stPrimary = readStageCheckpoint(stagesDir, '02_primary_h15', signature);
+      if (stPrimary) {
+        logStage('[SKIP cached] Stage 02: primary_h15');
+      } else {
+        logStage(
+          `[Stage 02] Running Primary Walk-Forward #1 (H=${cfg.primary_horizon}, ${CANDLE_OHLCV_STATS_V1}) on ${numWorkers} workers...`,
+        );
+        const [longRes, shortRes] = await Promise.all([
+          pool.runTask(
+            makeJobPayload('primary_h15', longPack, 'LONG', cfg.primary_horizon, CANDLE_OHLCV_STATS_V1, lHPrim),
+          ),
+          pool.runTask(
+            makeJobPayload('primary_h15', shortPack, 'SHORT', cfg.primary_horizon, CANDLE_OHLCV_STATS_V1, sHPrim),
+          ),
+        ]);
 
-      for (const expH of cfg.exploratory_horizons) {
-        logStage(`Running Exploratory Horizon H=${expH} (${CANDLE_OHLCV_STATS_V1})...`, t0);
-        const hRun = await runPair(longPack, shortPack, expH, CANDLE_OHLCV_STATS_V1);
-        const hMeta = buildCandidateMetaMap(longPack, shortPack, expH);
-        const hSel = selectCausalTrades({
-          horizon: expH,
+        const primaryMetaMap = buildCandidateMetaMapFromArrays(
+          longPack,
+          shortPack,
+          lHPrim.netReturns,
+          sHPrim.netReturns,
+        );
+        const longPreds = materializeLogisticPredictions(longRes, longPack);
+        const shortPreds = materializeLogisticPredictions(shortRes, shortPack);
+
+        const primarySelection = selectCausalTrades({
+          horizon: cfg.primary_horizon,
           quantile: 0.9,
           minTradesPerFoldForConsistency: cfg.min_trades_per_fold_consistency,
           foldThresholds: {
-            LONG: new Map(hRun.longRes.fold_thresholds),
-            SHORT: new Map(hRun.shortRes.fold_thresholds),
+            LONG: new Map(longRes.fold_thresholds),
+            SHORT: new Map(shortRes.fold_thresholds),
           },
-          longPredictions: hRun.longRes.logistic_predictions,
-          shortPredictions: hRun.shortRes.logistic_predictions,
-          candidateMeta: hMeta,
+          longPredictions: longPreds,
+          shortPredictions: shortPreds,
+          candidateMeta: primaryMetaMap,
         });
-        const hBoot = computeUtcBlockBootstrap({
-          trades: hSel.selected_trades,
+
+        const primaryBoot = computeUtcBlockBootstrap({
+          trades: primarySelection.selected_trades,
+          oosStartUs,
+          oosEndUs,
+          blockDays: cfg.bootstrap_block_days,
+          replicates: cfg.bootstrap_replicates,
+          seed: cfg.bootstrap_seed,
+        });
+
+        const primaryWinBoot = computeUtcBlockBootstrap({
+          trades: primarySelection.selected_trades.map((t) => ({
+            timestamp_us: t.timestamp_us,
+            net_return: t.net_return > 0 ? 1 : 0,
+          })),
+          oosStartUs,
+          oosEndUs,
+          blockDays: cfg.bootstrap_block_days,
+          replicates: cfg.bootstrap_replicates,
+          seed: cfg.bootstrap_seed,
+        });
+
+        // Health Check #6a: Empirical-volatility MDE power curve (+2..+40 bps x 20 seeds)
+        logStage('[Stage 02] Computing MDE power curve (+2..+40 bps x 20 seeds) & comparators (100 seeds)...');
+        const mdePower = evaluateEmpiricalVolatilityMde({
+          selectedTrades: primarySelection.selected_trades,
+          oosStartUs,
+          oosEndUs,
+          bpsLevels: cfg.planted_bps_levels,
+          seedsPerLevel: cfg.planted_seeds_per_level,
+          blockDays: cfg.bootstrap_block_days,
+          bootstrapReplicates: Math.min(2_000, cfg.bootstrap_replicates),
+        });
+
+        // Random Selection Comparator (100 seeds) + Unfiltered System 1 reference
+        const longPoolByFold = new Map();
+        let unfiltSum = 0;
+        let unfiltCnt = 0;
+        let unfiltWins = 0;
+        for (const p of longPreds) {
+          const m = primaryMetaMap.get(p.candidate_id);
+          if (!m || m.net_return === null) continue;
+          let arr = longPoolByFold.get(p.fold_index);
+          if (!arr) {
+            arr = [];
+            longPoolByFold.set(p.fold_index, arr);
+          }
+          arr.push({ match_id: m.match_id, timestamp_us: p.timestamp_us, net_return: m.net_return });
+          unfiltSum += m.net_return;
+          unfiltCnt++;
+          if (m.net_return > 0) unfiltWins++;
+        }
+        const shortPoolByFold = new Map();
+        for (const p of shortPreds) {
+          const m = primaryMetaMap.get(p.candidate_id);
+          if (!m || m.net_return === null) continue;
+          let arr = shortPoolByFold.get(p.fold_index);
+          if (!arr) {
+            arr = [];
+            shortPoolByFold.set(p.fold_index, arr);
+          }
+          arr.push({ match_id: m.match_id, timestamp_us: p.timestamp_us, net_return: m.net_return });
+          unfiltSum += m.net_return;
+          unfiltCnt++;
+          if (m.net_return > 0) unfiltWins++;
+        }
+
+        const randSelFoldInputs = primarySelection.per_fold.map((pf) => ({
+          fold_index: pf.fold_index,
+          selected_long_count: pf.long_pre_abstain_selected,
+          selected_short_count: pf.short_pre_abstain_selected,
+          long_pool: longPoolByFold.get(pf.fold_index) ?? [],
+          short_pool: shortPoolByFold.get(pf.fold_index) ?? [],
+        }));
+        const randSelResult = evaluateRandomSelectionComparator({
+          folds: randSelFoldInputs,
+          numSeeds: cfg.random_comparator_seeds,
+        });
+        const diffVsRandSelBoot = computePairedUtcBlockBootstrapDiff({
+          primaryTrades: primarySelection.selected_trades,
+          comparatorDailySums: randSelResult.averaged_daily_aggregates,
+          comparatorPointMean: randSelResult.mean_net_return,
+          oosStartUs,
+          oosEndUs,
+          blockDays: cfg.bootstrap_block_days,
+          replicates: cfg.bootstrap_replicates,
+          seed: cfg.bootstrap_seed,
+        });
+
+        // Random Direction Comparator (100 seeds)
+        const matchIndexByMatchId = new Map();
+        for (let i = 0; i < longPack.count; i++) matchIndexByMatchId.set(longPack.matchIds[i], i);
+        const selectedMatchesForRandDir = primarySelection.selected_trades.map((t) => {
+          const mIdx = matchIndexByMatchId.get(t.match_id);
+          return {
+            match_id: t.match_id,
+            timestamp_us: t.timestamp_us,
+            long_net_return: lHPrim.netReturns[mIdx],
+            short_net_return: sHPrim.netReturns[mIdx],
+          };
+        });
+        const randDirResult = evaluateRandomDirectionComparator({
+          selectedMatches: selectedMatchesForRandDir,
+          numSeeds: cfg.random_comparator_seeds,
+        });
+        const diffVsRandDirBoot = computePairedUtcBlockBootstrapDiff({
+          primaryTrades: primarySelection.selected_trades,
+          comparatorDailySums: randDirResult.averaged_daily_aggregates,
+          comparatorPointMean: randDirResult.mean_net_return,
+          oosStartUs,
+          oosEndUs,
+          blockDays: cfg.bootstrap_block_days,
+          replicates: cfg.bootstrap_replicates,
+          seed: cfg.bootstrap_seed,
+        });
+
+        // Cost stress grid using dimensionless exit/entry ratio (base_entry_price = 1.0)
+        const candIdxLookupLong = new Map(longPack.candidateIds.map((id, i) => [id, i]));
+        const candIdxLookupShort = new Map(shortPack.candidateIds.map((id, i) => [id, i]));
+        const stressInputs = primarySelection.selected_trades.map((t) => {
+          if (t.direction === 'LONG') {
+            const idx = candIdxLookupLong.get(t.candidate_id);
+            return { direction: 'LONG', base_entry_price: 1.0, base_exit_price: lHPrim.priceRatios[idx] };
+          }
+          const idx = candIdxLookupShort.get(t.candidate_id);
+          return { direction: 'SHORT', base_entry_price: 1.0, base_exit_price: sHPrim.priceRatios[idx] };
+        });
+        const costStress = evaluateCostStressGrid(stressInputs, seConfig.cost);
+
+        // 10-decile calibration tables
+        const allOosObs = [];
+        for (const p of longPreds) {
+          const m = primaryMetaMap.get(p.candidate_id);
+          if (m && m.net_return !== null) allOosObs.push({ p_meta: p.p_meta, net_return: m.net_return });
+        }
+        for (const p of shortPreds) {
+          const m = primaryMetaMap.get(p.candidate_id);
+          if (m && m.net_return !== null) allOosObs.push({ p_meta: p.p_meta, net_return: m.net_return });
+        }
+        const oosDecileCalibration = buildDecileCalibrationTable(allOosObs, 10);
+        const selectedDecileCalibration = buildDecileCalibrationTable(
+          primarySelection.selected_trades.map((t) => ({ p_meta: t.p_meta, net_return: t.net_return })),
+          10,
+        );
+
+        // Separate LONG/SHORT exploratory summaries & bootstrap p-values
+        const longOnlyTrades = primarySelection.selected_trades.filter((t) => t.direction === 'LONG');
+        const shortOnlyTrades = primarySelection.selected_trades.filter((t) => t.direction === 'SHORT');
+        const pLongOnly = bootstrapTwoSidedPValueFromTrades({
+          trades: longOnlyTrades,
           oosStartUs,
           oosEndUs,
           blockDays: cfg.bootstrap_block_days,
           replicates: Math.min(2_000, cfg.bootstrap_replicates),
           seed: cfg.bootstrap_seed,
         });
-        const pVal = bootstrapTwoSidedPValueFromTrades({
-          trades: hSel.selected_trades,
+        const pShortOnly = bootstrapTwoSidedPValueFromTrades({
+          trades: shortOnlyTrades,
           oosStartUs,
           oosEndUs,
           blockDays: cfg.bootstrap_block_days,
           replicates: Math.min(2_000, cfg.bootstrap_replicates),
           seed: cfg.bootstrap_seed,
         });
-        exploratoryTests.push({ id: `horizon_H${expH}_rbar_sel`, p_value: pVal });
-        exploratoryHorizons[`H${expH}`] = {
-          horizon: expH,
-          selected_trade_count: hSel.selected_trades.length,
-          mean_net_return_pct: hSel.mean_net_return * 100,
-          ci_lower_95_pct: hBoot.ci_lower_95 * 100,
-          ci_upper_95_pct: hBoot.ci_upper_95 * 100,
-          win_rate_pct: hSel.win_rate * 100,
-          positive_fold_pct: hSel.fold_consistency.positive_fold_percent,
-          p_value_raw: pVal,
+
+        // Ridge OOS rank correlation (Spearman & Pearson) directly from compact Float64Arrays
+        const ridgePredVals = [];
+        const ridgeActVals = [];
+        const lOrig = new Int32Array(longRes.pred_orig_idx_buf);
+        const lRidge = new Float64Array(longRes.ridge_pred_buf);
+        for (let i = 0; i < longRes.pred_count; i++) {
+          const act = lHPrim.contView[lOrig[i]];
+          if (!Number.isNaN(act)) {
+            ridgePredVals.push(lRidge[i]);
+            ridgeActVals.push(act);
+          }
+        }
+        const sOrig = new Int32Array(shortRes.pred_orig_idx_buf);
+        const sRidge = new Float64Array(shortRes.ridge_pred_buf);
+        for (let i = 0; i < shortRes.pred_count; i++) {
+          const act = sHPrim.contView[sOrig[i]];
+          if (!Number.isNaN(act)) {
+            ridgePredVals.push(sRidge[i]);
+            ridgeActVals.push(act);
+          }
+        }
+        const ridgeCorr = spearmanAndPearson(ridgePredVals, ridgeActVals);
+        const nEffRidge = Math.max(4, ridgePredVals.length / cfg.primary_horizon);
+        const pRidge = normalTwoSidedPValue(ridgeCorr.spearman * Math.sqrt(nEffRidge - 1));
+
+        stPrimary = {
+          long_header: summarizeWorkerHeader(longRes),
+          short_header: summarizeWorkerHeader(shortRes),
+          selection_summary: {
+            total_pre_abstain_selected: primarySelection.total_pre_abstain_selected,
+            abstain_match_count: primarySelection.abstain_match_count,
+            abstain_candidate_count: primarySelection.abstain_candidate_count,
+            selected_trade_count: primarySelection.selected_trades.length,
+            selected_long_trades: longOnlyTrades.length,
+            selected_short_trades: shortOnlyTrades.length,
+            mean_net_return: primarySelection.mean_net_return,
+            win_rate: primarySelection.win_rate,
+            max_concurrent_positions: primarySelection.max_concurrent_positions,
+            fold_consistency: primarySelection.fold_consistency,
+            per_fold: primarySelection.per_fold,
+          },
+          long_only_summary: {
+            trade_count: longOnlyTrades.length,
+            mean_net_return_pct:
+              longOnlyTrades.length > 0
+                ? (longOnlyTrades.reduce((a, t) => a + t.net_return, 0) / longOnlyTrades.length) * 100
+                : 0,
+            win_rate_pct:
+              longOnlyTrades.length > 0
+                ? (longOnlyTrades.filter((t) => t.net_return > 0).length / longOnlyTrades.length) * 100
+                : 0,
+            p_value: pLongOnly,
+          },
+          short_only_summary: {
+            trade_count: shortOnlyTrades.length,
+            mean_net_return_pct:
+              shortOnlyTrades.length > 0
+                ? (shortOnlyTrades.reduce((a, t) => a + t.net_return, 0) / shortOnlyTrades.length) * 100
+                : 0,
+            win_rate_pct:
+              shortOnlyTrades.length > 0
+                ? (shortOnlyTrades.filter((t) => t.net_return > 0).length / shortOnlyTrades.length) * 100
+                : 0,
+            p_value: pShortOnly,
+          },
+          primary_boot: primaryBoot,
+          primary_win_boot: primaryWinBoot,
+          mde_power: mdePower,
+          rand_sel: {
+            mean_net_return: randSelResult.mean_net_return,
+            mean_win_rate: randSelResult.mean_win_rate,
+            diff_boot: diffVsRandSelBoot,
+          },
+          rand_dir: {
+            mean_net_return: randDirResult.mean_net_return,
+            mean_win_rate: randDirResult.mean_win_rate,
+            diff_boot: diffVsRandDirBoot,
+          },
+          unfiltered_system1: {
+            trade_count: unfiltCnt,
+            mean_net_return: unfiltCnt > 0 ? unfiltSum / unfiltCnt : 0,
+            win_rate: unfiltCnt > 0 ? unfiltWins / unfiltCnt : 0,
+          },
+          cost_stress: costStress,
+          oos_decile_calibration: oosDecileCalibration,
+          selected_decile_calibration: selectedDecileCalibration,
+          ridge_corr: {
+            sample_count: ridgePredVals.length,
+            spearman_rho: ridgeCorr.spearman,
+            pearson_r: ridgeCorr.pearson,
+            p_value_raw: pRidge,
+          },
         };
+        writeStageCheckpoint(stagesDir, '02_primary_h15', signature, stPrimary);
+        // Release priceRatios immediately after cost stress is checkpointed
+        lHPrim.priceRatios = null;
+        sHPrim.priceRatios = null;
+        if (typeof globalThis.gc === 'function') globalThis.gc();
+        logStage(
+          `[Stage 02 SAVED] Rbar_sel=${fmtPct(stPrimary.selection_summary.mean_net_return * 100)} | trades=${stPrimary.selection_summary.selected_trade_count} | win=${(stPrimary.selection_summary.win_rate * 100).toFixed(2)}%`,
+        );
       }
 
-      // Separate LONG and SHORT at H=15
-      const longOnlyTrades = primarySelection.selected_trades.filter((t) => t.direction === 'LONG');
-      const shortOnlyTrades = primarySelection.selected_trades.filter((t) => t.direction === 'SHORT');
-      const pLongOnly = bootstrapTwoSidedPValueFromTrades({
-        trades: longOnlyTrades,
-        oosStartUs,
-        oosEndUs,
-        blockDays: cfg.bootstrap_block_days,
-        replicates: Math.min(2_000, cfg.bootstrap_replicates),
-        seed: cfg.bootstrap_seed,
-      });
-      const pShortOnly = bootstrapTwoSidedPValueFromTrades({
-        trades: shortOnlyTrades,
-        oosStartUs,
-        oosEndUs,
-        blockDays: cfg.bootstrap_block_days,
-        replicates: Math.min(2_000, cfg.bootstrap_replicates),
-        seed: cfg.bootstrap_seed,
-      });
-      const pEveryBar = bootstrapTwoSidedPValueFromTrades({
-        trades: ebSelection.selected_trades,
-        oosStartUs,
-        oosEndUs,
-        blockDays: cfg.bootstrap_block_days,
-        replicates: Math.min(2_000, cfg.bootstrap_replicates),
-        seed: cfg.bootstrap_seed,
-      });
-
-      // Ridge rank correlation on H=15 labeled OOS predictions
-      const ridgePredVals = [];
-      const ridgeActVals = [];
-      for (const rp of primaryRun1.longRes.ridge_predictions) {
-        if (rp.actual_return !== null) { ridgePredVals.push(rp.predicted_return); ridgeActVals.push(rp.actual_return); }
+      // Stage 03: Health Check #3 — Exact second identical run determinism verification
+      let stDet = readStageCheckpoint(stagesDir, '03_determinism_h15', signature);
+      if (stDet) {
+        logStage('[SKIP cached] Stage 03: determinism_h15');
+      } else {
+        logStage('[Stage 03] Running Health Check #3 (second identical run determinism verification)...');
+        const [longRes2, shortRes2] = await Promise.all([
+          pool.runTask(
+            makeJobPayload('det_h15', longPack, 'LONG', cfg.primary_horizon, CANDLE_OHLCV_STATS_V1, lHPrim),
+          ),
+          pool.runTask(
+            makeJobPayload('det_h15', shortPack, 'SHORT', cfg.primary_horizon, CANDLE_OHLCV_STATS_V1, sHPrim),
+          ),
+        ]);
+        const passed =
+          stPrimary.long_header.fold_manifest_hash === longRes2.fold_manifest_hash &&
+          stPrimary.short_header.fold_manifest_hash === shortRes2.fold_manifest_hash &&
+          stPrimary.long_header.predictions_sha256 === longRes2.predictions_sha256 &&
+          stPrimary.short_header.predictions_sha256 === shortRes2.predictions_sha256;
+        stDet = {
+          passed,
+          fold_manifest_hash_long: longRes2.fold_manifest_hash,
+          fold_manifest_hash_short: shortRes2.fold_manifest_hash,
+          predictions_sha256_long: longRes2.predictions_sha256,
+          predictions_sha256_short: shortRes2.predictions_sha256,
+        };
+        writeStageCheckpoint(stagesDir, '03_determinism_h15', signature, stDet);
+        if (typeof globalThis.gc === 'function') globalThis.gc();
+        logStage(`[Stage 03 SAVED] determinism_passed=${passed}`);
       }
-      for (const rp of primaryRun1.shortRes.ridge_predictions) {
-        if (rp.actual_return !== null) { ridgePredVals.push(rp.predicted_return); ridgeActVals.push(rp.actual_return); }
-      }
-      const ridgeCorr = spearmanAndPearson(ridgePredVals, ridgeActVals);
-      const nEffRidge = Math.max(4, ridgePredVals.length / cfg.primary_horizon);
-      const zRidge = ridgeCorr.spearman * Math.sqrt(nEffRidge - 1);
-      const pRidge = normalTwoSidedPValue(zRidge);
 
-      exploratoryTests.push(
-        { id: 'H15_LONG_only_rbar_sel', p_value: pLongOnly },
-        { id: 'H15_SHORT_only_rbar_sel', p_value: pShortOnly },
-        { id: 'H15_every_bar_stride15_ablation', p_value: pEveryBar },
-        { id: 'H15_ridge_oos_spearman_rank_corr', p_value: pRidge },
-      );
+      // Stage 04: Health Check #5 — 61-bar block label-shuffle null on real features
+      let stNull = readStageCheckpoint(stagesDir, '04_null_h15', signature);
+      if (stNull) {
+        logStage('[SKIP cached] Stage 04: null_h15');
+      } else {
+        logStage(
+          `[Stage 04] Running Health Check #5 (block=${cfg.label_shuffle_block_size} label-shuffle null on real features)...`,
+        );
+        const shuffled = buildBlockShuffledLabelBuffers(
+          longPack.count,
+          lHPrim,
+          sHPrim,
+          cfg.label_shuffle_block_size,
+          42,
+        );
+        const [nullLong, nullShort] = await Promise.all([
+          pool.runTask(
+            makeJobPayload('null_h15', longPack, 'LONG', cfg.primary_horizon, CANDLE_OHLCV_STATS_V1, shuffled.LONG),
+          ),
+          pool.runTask(
+            makeJobPayload('null_h15', shortPack, 'SHORT', cfg.primary_horizon, CANDLE_OHLCV_STATS_V1, shuffled.SHORT),
+          ),
+        ]);
+        const nullMetaMap = buildCandidateMetaMapFromArrays(
+          longPack,
+          shortPack,
+          shuffled.LONG.netReturns,
+          shuffled.SHORT.netReturns,
+        );
+        const nullSelection = selectCausalTrades({
+          horizon: cfg.primary_horizon,
+          quantile: 0.9,
+          minTradesPerFoldForConsistency: cfg.min_trades_per_fold_consistency,
+          foldThresholds: {
+            LONG: new Map(nullLong.fold_thresholds),
+            SHORT: new Map(nullShort.fold_thresholds),
+          },
+          longPredictions: materializeLogisticPredictions(nullLong, longPack),
+          shortPredictions: materializeLogisticPredictions(nullShort, shortPack),
+          candidateMeta: nullMetaMap,
+        });
+        const nullBoot = computeUtcBlockBootstrap({
+          trades: nullSelection.selected_trades,
+          oosStartUs,
+          oosEndUs,
+          blockDays: cfg.bootstrap_block_days,
+          replicates: cfg.bootstrap_replicates,
+          seed: cfg.bootstrap_seed,
+        });
+        const passed = nullBoot.ci_lower_95 <= 0;
+        stNull = {
+          passed,
+          block_size: cfg.label_shuffle_block_size,
+          selected_trades: nullSelection.selected_trades.length,
+          rbar_null_pct: nullSelection.mean_net_return * 100,
+          ci_lower_95_pct: nullBoot.ci_lower_95 * 100,
+          ci_upper_95_pct: nullBoot.ci_upper_95 * 100,
+        };
+        writeStageCheckpoint(stagesDir, '04_null_h15', signature, stNull);
+        if (typeof globalThis.gc === 'function') globalThis.gc();
+        logStage(
+          `[Stage 04 SAVED] label_shuffle_null passed=${passed} | Rbar_null=${fmtPct(stNull.rbar_null_pct)}`,
+        );
+      }
+
+      // Stages 05 (+40 bps planted refit) & 06 (Mandatory Comparator #3: ohlcv-only-v1.0.0)
+      let stPlanted = readStageCheckpoint(stagesDir, '05_planted_40bps', signature);
+      let stOhlcv = readStageCheckpoint(stagesDir, '06_ohlcv_only_h15', signature);
+      if (stPlanted) logStage('[SKIP cached] Stage 05: planted_40bps');
+      if (stOhlcv) logStage('[SKIP cached] Stage 06: ohlcv_only_h15');
+
+      if (!stPlanted || !stOhlcv) {
+        const logRetColIdx = allFeatureNames.indexOf('log_return');
+        const pending = [];
+        if (!stPlanted) {
+          logStage('[Stage 05] Queuing end-to-end +40 bps planted-signal model refit (LONG)...');
+          pending.push(
+            pool
+              .runTask(
+                makeJobPayload(
+                  'planted_40bps',
+                  longPack,
+                  'LONG',
+                  cfg.primary_horizon,
+                  CANDLE_OHLCV_STATS_V1,
+                  lHPrim,
+                  {
+                    plantedFeatureColIdx: logRetColIdx,
+                    plantedDelta: 0.004,
+                    plantedRoundTripCostApprox: 0.0012,
+                  },
+                ),
+              )
+              .then((plantedRefit) => {
+                const roc = plantedRefit.classification_metrics.roc_auc;
+                stPlanted = {
+                  passed: roc !== null && roc > 0.55,
+                  roc_auc: roc,
+                  roc_auc_pct: roc !== null ? roc * 100 : null,
+                };
+                writeStageCheckpoint(stagesDir, '05_planted_40bps', signature, stPlanted);
+                logStage(
+                  `[Stage 05 SAVED] planted_40bps passed=${stPlanted.passed} | ROC-AUC=${stPlanted.roc_auc_pct?.toFixed(2) ?? 'N/A'}%`,
+                );
+              }),
+          );
+        }
+        if (!stOhlcv) {
+          logStage(`[Stage 06] Queuing Mandatory Comparator #3 (${OHLCV_ONLY_V1}, 10 features)...`);
+          pending.push(
+            Promise.all([
+              pool.runTask(
+                makeJobPayload('ohlcv_only_h15', longPack, 'LONG', cfg.primary_horizon, OHLCV_ONLY_V1, lHPrim),
+              ),
+              pool.runTask(
+                makeJobPayload('ohlcv_only_h15', shortPack, 'SHORT', cfg.primary_horizon, OHLCV_ONLY_V1, sHPrim),
+              ),
+            ]).then(([ohlcvLong, ohlcvShort]) => {
+              const metaMap = buildCandidateMetaMapFromArrays(
+                longPack,
+                shortPack,
+                lHPrim.netReturns,
+                sHPrim.netReturns,
+              );
+              const sel = selectCausalTrades({
+                horizon: cfg.primary_horizon,
+                quantile: 0.9,
+                minTradesPerFoldForConsistency: cfg.min_trades_per_fold_consistency,
+                foldThresholds: {
+                  LONG: new Map(ohlcvLong.fold_thresholds),
+                  SHORT: new Map(ohlcvShort.fold_thresholds),
+                },
+                longPredictions: materializeLogisticPredictions(ohlcvLong, longPack),
+                shortPredictions: materializeLogisticPredictions(ohlcvShort, shortPack),
+                candidateMeta: metaMap,
+              });
+              stOhlcv = {
+                selected_trade_count: sel.selected_trades.length,
+                mean_net_return: sel.mean_net_return,
+                win_rate: sel.win_rate,
+              };
+              writeStageCheckpoint(stagesDir, '06_ohlcv_only_h15', signature, stOhlcv);
+              logStage(
+                `[Stage 06 SAVED] ohlcv_only_h15 net=${fmtPct(stOhlcv.mean_net_return * 100)} | trades=${stOhlcv.selected_trade_count}`,
+              );
+            }),
+          );
+        }
+        await Promise.all(pending);
+        if (typeof globalThis.gc === 'function') globalThis.gc();
+      }
+
+      // Release primary horizon label buffers before exploratory horizons
+      lHPrim = null;
+      sHPrim = null;
+
+      // Stage 08: Exploratory Horizons {1, 5, 60} (reusing loaded System 1 base buffers, loading 1 horizon at a time!)
+      const exploratoryHorizons = {};
+      for (const expH of cfg.exploratory_horizons) {
+        const stKey = `08_exp_H${expH}`;
+        let stExp = readStageCheckpoint(stagesDir, stKey, signature);
+        if (stExp) {
+          logStage(`[SKIP cached] Stage ${stKey}`);
+        } else {
+          logStage(`[Stage ${stKey}] Running Exploratory Horizon H=${expH} (${CANDLE_OHLCV_STATS_V1})...`);
+          const lHExp = loadCachedHorizonLabels(cacheDir, 'long', longPack.count, expH, false);
+          const sHExp = loadCachedHorizonLabels(cacheDir, 'short', shortPack.count, expH, false);
+          const [expLong, expShort] = await Promise.all([
+            pool.runTask(
+              makeJobPayload(`exp_H${expH}`, longPack, 'LONG', expH, CANDLE_OHLCV_STATS_V1, lHExp),
+            ),
+            pool.runTask(
+              makeJobPayload(`exp_H${expH}`, shortPack, 'SHORT', expH, CANDLE_OHLCV_STATS_V1, sHExp),
+            ),
+          ]);
+          const hMeta = buildCandidateMetaMapFromArrays(
+            longPack,
+            shortPack,
+            lHExp.netReturns,
+            sHExp.netReturns,
+          );
+          const hSel = selectCausalTrades({
+            horizon: expH,
+            quantile: 0.9,
+            minTradesPerFoldForConsistency: cfg.min_trades_per_fold_consistency,
+            foldThresholds: {
+              LONG: new Map(expLong.fold_thresholds),
+              SHORT: new Map(expShort.fold_thresholds),
+            },
+            longPredictions: materializeLogisticPredictions(expLong, longPack),
+            shortPredictions: materializeLogisticPredictions(expShort, shortPack),
+            candidateMeta: hMeta,
+          });
+          const hBoot = computeUtcBlockBootstrap({
+            trades: hSel.selected_trades,
+            oosStartUs,
+            oosEndUs,
+            blockDays: cfg.bootstrap_block_days,
+            replicates: Math.min(2_000, cfg.bootstrap_replicates),
+            seed: cfg.bootstrap_seed,
+          });
+          const pVal = bootstrapTwoSidedPValueFromTrades({
+            trades: hSel.selected_trades,
+            oosStartUs,
+            oosEndUs,
+            blockDays: cfg.bootstrap_block_days,
+            replicates: Math.min(2_000, cfg.bootstrap_replicates),
+            seed: cfg.bootstrap_seed,
+          });
+          stExp = {
+            horizon: expH,
+            selected_trade_count: hSel.selected_trades.length,
+            mean_net_return_pct: hSel.mean_net_return * 100,
+            ci_lower_95_pct: hBoot.ci_lower_95 * 100,
+            ci_upper_95_pct: hBoot.ci_upper_95 * 100,
+            win_rate_pct: hSel.win_rate * 100,
+            positive_fold_pct: hSel.fold_consistency.positive_fold_percent,
+            p_value_raw: pVal,
+          };
+          writeStageCheckpoint(stagesDir, stKey, signature, stExp);
+          if (typeof globalThis.gc === 'function') globalThis.gc();
+          logStage(
+            `[Stage ${stKey} SAVED] net=${fmtPct(stExp.mean_net_return_pct)} | trades=${stExp.selected_trade_count} | p=${pVal.toFixed(4)}`,
+          );
+        }
+        exploratoryHorizons[`H${expH}`] = stExp;
+      }
+
+      // Release System 1 base buffers (~55 MB) BEFORE loading EveryBar base buffers!
+      longPack = null;
+      shortPack = null;
+      if (typeof globalThis.gc === 'function') globalThis.gc();
+
+      // Stage 07: Reference Ablation — EveryBar stride=H (System 2 without System 1)
+      let stEb = readStageCheckpoint(stagesDir, '07_every_bar_h15', signature);
+      if (stEb) {
+        logStage('[SKIP cached] Stage 07: every_bar_h15');
+      } else {
+        logStage(
+          `[Stage 07] Loading EveryBar stride=${cfg.primary_horizon} (${meta.groups.longEb.count} bars/dir) & running System 2 ablation...`,
+        );
+        const longEbPack = loadCachedGroupBase(cacheDir, 'longEb', meta.groups.longEb.count, numFeat);
+        const shortEbPack = loadCachedGroupBase(
+          cacheDir,
+          'shortEb',
+          meta.groups.shortEb.count,
+          numFeat,
+          longEbPack.matchIds,
+        );
+        const lHEb = loadCachedHorizonLabels(
+          cacheDir,
+          'longEb',
+          longEbPack.count,
+          cfg.primary_horizon,
+          false,
+        );
+        const sHEb = loadCachedHorizonLabels(
+          cacheDir,
+          'shortEb',
+          shortEbPack.count,
+          cfg.primary_horizon,
+          false,
+        );
+        const [ebLong, ebShort] = await Promise.all([
+          pool.runTask(
+            makeJobPayload('every_bar_h15', longEbPack, 'LONG', cfg.primary_horizon, CANDLE_OHLCV_STATS_V1, lHEb),
+          ),
+          pool.runTask(
+            makeJobPayload('every_bar_h15', shortEbPack, 'SHORT', cfg.primary_horizon, CANDLE_OHLCV_STATS_V1, sHEb),
+          ),
+        ]);
+        const ebMetaMap = buildCandidateMetaMapFromArrays(
+          longEbPack,
+          shortEbPack,
+          lHEb.netReturns,
+          sHEb.netReturns,
+        );
+        const ebSelection = selectCausalTrades({
+          horizon: cfg.primary_horizon,
+          quantile: 0.9,
+          minTradesPerFoldForConsistency: Math.min(10, cfg.min_trades_per_fold_consistency),
+          foldThresholds: {
+            LONG: new Map(ebLong.fold_thresholds),
+            SHORT: new Map(ebShort.fold_thresholds),
+          },
+          longPredictions: materializeLogisticPredictions(ebLong, longEbPack),
+          shortPredictions: materializeLogisticPredictions(ebShort, shortEbPack),
+          candidateMeta: ebMetaMap,
+        });
+        const pEveryBar = bootstrapTwoSidedPValueFromTrades({
+          trades: ebSelection.selected_trades,
+          oosStartUs,
+          oosEndUs,
+          blockDays: cfg.bootstrap_block_days,
+          replicates: Math.min(2_000, cfg.bootstrap_replicates),
+          seed: cfg.bootstrap_seed,
+        });
+        stEb = {
+          selected_trade_count: ebSelection.selected_trades.length,
+          mean_net_return: ebSelection.mean_net_return,
+          win_rate: ebSelection.win_rate,
+          p_value: pEveryBar,
+        };
+        writeStageCheckpoint(stagesDir, '07_every_bar_h15', signature, stEb);
+        if (typeof globalThis.gc === 'function') globalThis.gc();
+        logStage(
+          `[Stage 07 SAVED] every_bar_h15 net=${fmtPct(stEb.mean_net_return * 100)} | trades=${stEb.selected_trade_count}`,
+        );
+      }
+
+      // Assemble BH-FDR (5%) exploratory family table
+      const exploratoryTests = [
+        ...cfg.exploratory_horizons.map((expH) => ({
+          id: `horizon_H${expH}_rbar_sel`,
+          p_value: exploratoryHorizons[`H${expH}`].p_value_raw,
+        })),
+        { id: 'H15_LONG_only_rbar_sel', p_value: stPrimary.long_only_summary.p_value },
+        { id: 'H15_SHORT_only_rbar_sel', p_value: stPrimary.short_only_summary.p_value },
+        { id: 'H15_every_bar_stride15_ablation', p_value: stEb.p_value },
+        { id: 'H15_ridge_oos_spearman_rank_corr', p_value: stPrimary.ridge_corr.p_value_raw },
+      ];
       const bhFdrResults = benjaminiHochbergFdr(exploratoryTests, 0.05);
 
-      // 15. Section 8 DEV Decision Gate (PROCEED vs DEV-NOT-PROCEED)
-      const diffVsOhlcvOnly = primarySelection.mean_net_return - ohlcvOnlySelection.mean_net_return;
+      const coveragePassed =
+        stPrimary.long_header.coverage_partition_valid === true &&
+        stPrimary.short_header.coverage_partition_valid === true;
+      const allHealthChecksPassed =
+        meta.identity_matches_prereg &&
+        meta.leakage_check.passed &&
+        stDet.passed &&
+        coveragePassed &&
+        stNull.passed &&
+        stPlanted.passed;
+
+      const ps = stPrimary.selection_summary;
+      const diffVsOhlcvOnly = ps.mean_net_return - stOhlcv.mean_net_return;
       const decisionGate = evaluateDevDecisionGate({
-        rbar_sel: primarySelection.mean_net_return,
-        rbar_ci_lower_95: primaryBoot.ci_lower_95,
-        diff_vs_random_sel: diffVsRandSelBoot.point_diff,
-        diff_vs_random_sel_ci_lower_95: diffVsRandSelBoot.ci_lower_95,
-        diff_vs_random_dir: diffVsRandDirBoot.point_diff,
-        diff_vs_random_dir_ci_lower_95: diffVsRandDirBoot.ci_lower_95,
+        rbar_sel: ps.mean_net_return,
+        rbar_ci_lower_95: stPrimary.primary_boot.ci_lower_95,
+        diff_vs_random_sel: stPrimary.rand_sel.diff_boot.point_diff,
+        diff_vs_random_sel_ci_lower_95: stPrimary.rand_sel.diff_boot.ci_lower_95,
+        diff_vs_random_dir: stPrimary.rand_dir.diff_boot.point_diff,
+        diff_vs_random_dir_ci_lower_95: stPrimary.rand_dir.diff_boot.ci_lower_95,
         diff_vs_ohlcv_only: diffVsOhlcvOnly,
-        positive_fold_fraction: primarySelection.fold_consistency.positive_fold_fraction,
-        rbar_cost_1_5x: costStress.multipliers['1.5x'].mean_net_return,
-        selected_trade_count: primarySelection.selected_trades.length,
+        positive_fold_fraction: ps.fold_consistency.positive_fold_fraction,
+        rbar_cost_1_5x: stPrimary.cost_stress.multipliers['1.5x'].mean_net_return,
+        selected_trade_count: ps.selected_trade_count,
         all_health_checks_passed: allHealthChecksPassed,
       });
 
       const wallTimeMs = performance.now() - t0;
-      const finalRss = process.memoryUsage().rss;
-      if (finalRss > peakRssBytes) peakRssBytes = finalRss;
-      const peakSampledRssMb = peakRssBytes / 1048576;
+      const peakSampledRssMb = samplePeak() / 1048576;
       const osMaxRssMb = process.resourceUsage().maxRSS / 1024;
 
-      // Descriptive accuracy at 0.50 & combined ROC-AUC (%)
-      const combTp = primaryRun1.longRes.classification_metrics.tp + primaryRun1.shortRes.classification_metrics.tp;
-      const combTn = primaryRun1.longRes.classification_metrics.tn + primaryRun1.shortRes.classification_metrics.tn;
-      const combN =
-        primaryRun1.longRes.classification_metrics.sample_count +
-        primaryRun1.shortRes.classification_metrics.sample_count;
+      const lCm = stPrimary.long_header.classification_metrics;
+      const sCm = stPrimary.short_header.classification_metrics;
+      const combTp = lCm.tp + sCm.tp;
+      const combTn = lCm.tn + sCm.tn;
+      const combN = lCm.sample_count + sCm.sample_count;
       const combAccuracyPct = combN > 0 ? ((combTp + combTn) / combN) * 100 : 0;
-      const combBaseWinPct = combN > 0
-        ? ((combTp + primaryRun1.longRes.classification_metrics.fn + primaryRun1.shortRes.classification_metrics.fn) / combN) * 100
-        : 0;
+      const combBaseWinPct = combN > 0 ? ((combTp + lCm.fn + sCm.fn) / combN) * 100 : 0;
       const combMajorityClassPct = Math.max(combBaseWinPct, 100 - combBaseWinPct);
 
       // Append-only run_log.jsonl (Section 11)
-      fs.mkdirSync(resolvedOut, { recursive: true });
       const runLogPath = path.join(path.dirname(resolvedOut), 'run_log.jsonl');
       let priorDevRuns = 0;
       if (fs.existsSync(runLogPath)) {
@@ -1427,23 +2229,27 @@ export async function runPrereg001Study(options) {
         is_synthetic_test: allowDirtyForSyntheticTest,
         partition: 'DEV',
         dev_run_number: devRunNumber,
-        dataset_identity_raw: intake.manifest.dataset_identity_raw,
-        dataset_partition_identity: devPartitionIdentity,
-        pattern_engine_config_hash: peConfig.configHash,
-        feature_engine_config_hash: featureConfigHash,
-        engine_config_hash: seConfig.configHash,
-        fold_manifest_hash_long: primaryRun1.longRes.fold_manifest_hash,
-        fold_manifest_hash_short: primaryRun1.shortRes.fold_manifest_hash,
-        predictions_sha256_long: primaryRun1.longRes.predictions_sha256,
-        predictions_sha256_short: primaryRun1.shortRes.predictions_sha256,
+        dataset_identity_raw: meta.dataset_identity_raw,
+        dataset_partition_identity: meta.dev_partition_identity,
+        pattern_engine_config_hash: meta.pattern_engine_config_hash,
+        feature_engine_config_hash: meta.feature_engine_config_hash,
+        engine_config_hash: meta.statistical_engine_config_hash,
+        fold_manifest_hash_long: stPrimary.long_header.fold_manifest_hash,
+        fold_manifest_hash_short: stPrimary.short_header.fold_manifest_hash,
+        predictions_sha256_long: stPrimary.long_header.predictions_sha256,
+        predictions_sha256_short: stPrimary.short_header.predictions_sha256,
         seed: cfg.bootstrap_seed,
         primary_horizon: cfg.primary_horizon,
-        selected_trades: primarySelection.selected_trades.length,
-        rbar_sel_pct: primarySelection.mean_net_return * 100,
-        rbar_ci95_pct: [primaryBoot.ci_lower_95 * 100, primaryBoot.ci_upper_95 * 100],
-        win_rate_pct: primarySelection.win_rate * 100,
+        selected_trades: ps.selected_trade_count,
+        rbar_sel_pct: ps.mean_net_return * 100,
+        rbar_ci95_pct: [
+          stPrimary.primary_boot.ci_lower_95 * 100,
+          stPrimary.primary_boot.ci_upper_95 * 100,
+        ],
+        win_rate_pct: ps.win_rate * 100,
         verdict: decisionGate.verdict,
       };
+      assertNoForbiddenPriceKeys(runLogEntry);
       fs.appendFileSync(runLogPath, JSON.stringify(runLogEntry) + '\n', 'utf8');
 
       // Price-redacted comprehensive JSON report
@@ -1457,146 +2263,125 @@ export async function runPrereg001Study(options) {
         preregistration_sha256: actualPreregSha,
         dev_run_count_total: devRunNumber,
         dataset: {
-          instrument: intake.manifest.instrument,
-          interval: intake.manifest.interval,
-          dataset_identity_raw: intake.manifest.dataset_identity_raw,
-          dev_partition_identity: devPartitionIdentity,
-          total_loaded_bars: N + embargoBars,
-          analysis_bars: N,
-          embargo_bars_held_out: embargoBars,
-          analysis_range_utc: `${firstAnalysisStartUtc} -> ${lastAnalysisEndUtc}`,
-          oos_fold_count: primaryRun1.longRes.fold_count,
-          evaluated_fold_count_long: primaryRun1.longRes.evaluated_fold_count,
-          evaluated_fold_count_short: primaryRun1.shortRes.evaluated_fold_count,
-          oos_bars_total: primaryRun1.longRes.fold_count * cfg.val_window_candles,
+          instrument: meta.instrument,
+          interval: meta.interval,
+          dataset_identity_raw: meta.dataset_identity_raw,
+          dev_partition_identity: meta.dev_partition_identity,
+          total_loaded_bars: meta.total_loaded_bars,
+          analysis_bars: meta.analysis_bars,
+          embargo_bars_held_out: meta.embargo_bars,
+          analysis_range_utc: `${meta.first_analysis_start_utc} -> ${meta.last_analysis_end_utc}`,
+          oos_fold_count: stPrimary.long_header.fold_count,
+          evaluated_fold_count_long: stPrimary.long_header.evaluated_fold_count,
+          evaluated_fold_count_short: stPrimary.short_header.evaluated_fold_count,
+          oos_bars_total: stPrimary.long_header.fold_count * cfg.val_window_candles,
         },
         lineage_hashes: {
-          pattern_engine_config_hash: peConfig.configHash,
-          feature_engine_config_hash: featureConfigHash,
-          statistical_engine_config_hash: seConfig.configHash,
-          fold_manifest_hash_long: primaryRun1.longRes.fold_manifest_hash,
-          fold_manifest_hash_short: primaryRun1.shortRes.fold_manifest_hash,
-          predictions_sha256_long: primaryRun1.longRes.predictions_sha256,
-          predictions_sha256_short: primaryRun1.shortRes.predictions_sha256,
+          pattern_engine_config_hash: meta.pattern_engine_config_hash,
+          feature_engine_config_hash: meta.feature_engine_config_hash,
+          statistical_engine_config_hash: meta.statistical_engine_config_hash,
+          fold_manifest_hash_long: stPrimary.long_header.fold_manifest_hash,
+          fold_manifest_hash_short: stPrimary.short_header.fold_manifest_hash,
+          predictions_sha256_long: stPrimary.long_header.predictions_sha256,
+          predictions_sha256_short: stPrimary.short_header.predictions_sha256,
         },
         section_10_pipeline_health: {
           all_passed: allHealthChecksPassed,
           checks: {
-            identity_matches_prereg: identityMatches,
-            model_level_zero_leakage_passed: leakageCheckPassed,
-            two_identical_runs_deterministic: determinismPassed,
+            identity_matches_prereg: meta.identity_matches_prereg,
+            model_level_zero_leakage_passed: meta.leakage_check.passed,
+            model_level_zero_leakage_compared_predictions: meta.leakage_check.compared_predictions,
+            two_identical_runs_deterministic: stDet.passed,
             prediction_coverage_partition_valid: coveragePassed,
-            label_shuffle_null_block61: {
-              passed: labelShuffleNullPassed,
-              block_size: cfg.label_shuffle_block_size,
-              selected_trades: nullSelection.selected_trades.length,
-              rbar_null_pct: nullSelection.mean_net_return * 100,
-              ci_lower_95_pct: nullBoot.ci_lower_95 * 100,
-              ci_upper_95_pct: nullBoot.ci_upper_95 * 100,
-            },
+            label_shuffle_null_block61: stNull,
             planted_signal_power_mde: {
-              ...mdePower,
-              end_to_end_40bps_model_refit_passed: plantedModelCheckPassed,
-              end_to_end_40bps_roc_auc_pct:
-                plantedRefit.classification_metrics.roc_auc !== null
-                  ? plantedRefit.classification_metrics.roc_auc * 100
-                  : null,
+              ...stPrimary.mde_power,
+              end_to_end_40bps_model_refit_passed: stPlanted.passed,
+              end_to_end_40bps_roc_auc_pct: stPlanted.roc_auc_pct,
             },
-            base_rates_by_horizon_direction: baseRates,
-            severe_class_imbalance_flags: severeImbalanceFlags,
+            base_rates_by_horizon_direction: meta.base_rates,
+            severe_class_imbalance_flags: meta.severe_imbalance_flags,
           },
         },
         section_6_primary_confirmatory_H15: {
           feature_set_version: CANDLE_OHLCV_STATS_V1,
           horizon_bars: cfg.primary_horizon,
           round_trip_cost_approx_pct: 0.12,
-          total_candidates_per_direction: longPack.count,
-          oos_evaluated_candidates_long: primaryRun1.longRes.classification_metrics.sample_count,
-          oos_evaluated_candidates_short: primaryRun1.shortRes.classification_metrics.sample_count,
-          pre_abstain_selected_total: primarySelection.total_pre_abstain_selected,
-          abstain_conflict_matches: primarySelection.abstain_match_count,
-          abstain_conflict_candidates: primarySelection.abstain_candidate_count,
-          selected_trade_count: primarySelection.selected_trades.length,
-          selected_long_trades: longOnlyTrades.length,
-          selected_short_trades: shortOnlyTrades.length,
+          total_candidates_per_direction: meta.groups.long.count,
+          oos_evaluated_candidates_long: lCm.sample_count,
+          oos_evaluated_candidates_short: sCm.sample_count,
+          pre_abstain_selected_total: ps.total_pre_abstain_selected,
+          abstain_conflict_matches: ps.abstain_match_count,
+          abstain_conflict_candidates: ps.abstain_candidate_count,
+          selected_trade_count: ps.selected_trade_count,
+          selected_long_trades: ps.selected_long_trades,
+          selected_short_trades: ps.selected_short_trades,
           selected_fraction_of_oos_candidates_pct:
-            combN > 0 ? (primarySelection.total_pre_abstain_selected / combN) * 100 : 0,
-          max_concurrent_positions: primarySelection.max_concurrent_positions,
-          rbar_sel_pct: primarySelection.mean_net_return * 100,
-          rbar_sel_ci95_lower_pct: primaryBoot.ci_lower_95 * 100,
-          rbar_sel_ci95_upper_pct: primaryBoot.ci_upper_95 * 100,
-          success_rate_precision_pct: primarySelection.win_rate * 100,
-          success_rate_ci95_lower_pct: primaryWinBoot.ci_lower_95 * 100,
-          success_rate_ci95_upper_pct: primaryWinBoot.ci_upper_95 * 100,
+            combN > 0 ? (ps.total_pre_abstain_selected / combN) * 100 : 0,
+          max_concurrent_positions: ps.max_concurrent_positions,
+          rbar_sel_pct: ps.mean_net_return * 100,
+          rbar_sel_ci95_lower_pct: stPrimary.primary_boot.ci_lower_95 * 100,
+          rbar_sel_ci95_upper_pct: stPrimary.primary_boot.ci_upper_95 * 100,
+          success_rate_precision_pct: ps.win_rate * 100,
+          success_rate_ci95_lower_pct: stPrimary.primary_win_boot.ci_lower_95 * 100,
+          success_rate_ci95_upper_pct: stPrimary.primary_win_boot.ci_upper_95 * 100,
           oos_positive_base_rate_pct: combBaseWinPct,
           oos_majority_class_base_rate_pct: combMajorityClassPct,
           descriptive_metrics_pct: {
             accuracy_at_0_5_pct: combAccuracyPct,
-            roc_auc_long_pct:
-              primaryRun1.longRes.classification_metrics.roc_auc !== null
-                ? primaryRun1.longRes.classification_metrics.roc_auc * 100
-                : null,
-            roc_auc_short_pct:
-              primaryRun1.shortRes.classification_metrics.roc_auc !== null
-                ? primaryRun1.shortRes.classification_metrics.roc_auc * 100
-                : null,
-            pr_auc_long_pct:
-              primaryRun1.longRes.classification_metrics.pr_auc !== null
-                ? primaryRun1.longRes.classification_metrics.pr_auc * 100
-                : null,
-            pr_auc_short_pct:
-              primaryRun1.shortRes.classification_metrics.pr_auc !== null
-                ? primaryRun1.shortRes.classification_metrics.pr_auc * 100
-                : null,
+            roc_auc_long_pct: lCm.roc_auc !== null ? lCm.roc_auc * 100 : null,
+            roc_auc_short_pct: sCm.roc_auc !== null ? sCm.roc_auc * 100 : null,
+            pr_auc_long_pct: lCm.pr_auc !== null ? lCm.pr_auc * 100 : null,
+            pr_auc_short_pct: sCm.pr_auc !== null ? sCm.pr_auc * 100 : null,
           },
-          fold_consistency: primarySelection.fold_consistency,
-          per_fold_diagnostics: primarySelection.per_fold.map((f) => ({
+          fold_consistency: ps.fold_consistency,
+          per_fold_diagnostics: ps.per_fold.map((f) => ({
             ...f,
             long_selected_pct: f.long_selected_fraction * 100,
             short_selected_pct: f.short_selected_fraction * 100,
             mean_net_return_pct: f.mean_net_return !== null ? f.mean_net_return * 100 : null,
           })),
-          calibration_10_deciles_all_oos: oosDecileCalibration,
-          calibration_10_deciles_selected_trades: selectedDecileCalibration,
+          calibration_10_deciles_all_oos: stPrimary.oos_decile_calibration,
+          calibration_10_deciles_selected_trades: stPrimary.selected_decile_calibration,
         },
         section_7_comparators: {
           random_selection_100_seeds: {
-            mean_net_return_pct: randSelResult.mean_net_return * 100,
-            mean_win_rate_pct: randSelResult.mean_win_rate * 100,
-            diff_rbar_minus_rand_sel_pp: diffVsRandSelBoot.point_diff * 100,
-            diff_ci95_lower_pp: diffVsRandSelBoot.ci_lower_95 * 100,
-            diff_ci95_upper_pp: diffVsRandSelBoot.ci_upper_95 * 100,
+            mean_net_return_pct: stPrimary.rand_sel.mean_net_return * 100,
+            mean_win_rate_pct: stPrimary.rand_sel.mean_win_rate * 100,
+            diff_rbar_minus_rand_sel_pp: stPrimary.rand_sel.diff_boot.point_diff * 100,
+            diff_ci95_lower_pp: stPrimary.rand_sel.diff_boot.ci_lower_95 * 100,
+            diff_ci95_upper_pp: stPrimary.rand_sel.diff_boot.ci_upper_95 * 100,
           },
           random_direction_100_seeds: {
-            mean_net_return_pct: randDirResult.mean_net_return * 100,
-            mean_win_rate_pct: randDirResult.mean_win_rate * 100,
-            diff_rbar_minus_rand_dir_pp: diffVsRandDirBoot.point_diff * 100,
-            diff_ci95_lower_pp: diffVsRandDirBoot.ci_lower_95 * 100,
-            diff_ci95_upper_pp: diffVsRandDirBoot.ci_upper_95 * 100,
+            mean_net_return_pct: stPrimary.rand_dir.mean_net_return * 100,
+            mean_win_rate_pct: stPrimary.rand_dir.mean_win_rate * 100,
+            diff_rbar_minus_rand_dir_pp: stPrimary.rand_dir.diff_boot.point_diff * 100,
+            diff_ci95_lower_pp: stPrimary.rand_dir.diff_boot.ci_lower_95 * 100,
+            diff_ci95_upper_pp: stPrimary.rand_dir.diff_boot.ci_upper_95 * 100,
           },
           ohlcv_only_10_features: {
             feature_set_version: OHLCV_ONLY_V1,
-            selected_trade_count: ohlcvOnlySelection.selected_trades.length,
-            mean_net_return_pct: ohlcvOnlySelection.mean_net_return * 100,
-            win_rate_pct: ohlcvOnlySelection.win_rate * 100,
+            selected_trade_count: stOhlcv.selected_trade_count,
+            mean_net_return_pct: stOhlcv.mean_net_return * 100,
+            win_rate_pct: stOhlcv.win_rate * 100,
             diff_rbar_minus_ohlcv_only_pp: diffVsOhlcvOnly * 100,
           },
           references_non_criteria: {
             unfiltered_system1_all_oos: {
-              trade_count: unfiltCnt,
-              mean_net_return_pct: unfiltCnt > 0 ? (unfiltSum / unfiltCnt) * 100 : 0,
-              win_rate_pct: unfiltCnt > 0 ? (unfiltWins / unfiltCnt) * 100 : 0,
+              trade_count: stPrimary.unfiltered_system1.trade_count,
+              mean_net_return_pct: stPrimary.unfiltered_system1.mean_net_return * 100,
+              win_rate_pct: stPrimary.unfiltered_system1.win_rate * 100,
             },
             every_bar_stride15_system2_ablation: {
-              selected_trade_count: ebSelection.selected_trades.length,
-              mean_net_return_pct: ebSelection.mean_net_return * 100,
-              win_rate_pct: ebSelection.win_rate * 100,
+              selected_trade_count: stEb.selected_trade_count,
+              mean_net_return_pct: stEb.mean_net_return * 100,
+              win_rate_pct: stEb.win_rate * 100,
             },
           },
         },
         section_10_cost_stress_pct: {
           multipliers: Object.fromEntries(
-            Object.entries(costStress.multipliers).map(([k, v]) => [
+            Object.entries(stPrimary.cost_stress.multipliers).map(([k, v]) => [
               k,
               {
                 trade_count: v.trade_count,
@@ -1606,7 +2391,7 @@ export async function runPrereg001Study(options) {
             ]),
           ),
           latency_additions: Object.fromEntries(
-            Object.entries(costStress.latency_additions).map(([k, v]) => [
+            Object.entries(stPrimary.cost_stress.latency_additions).map(([k, v]) => [
               k,
               {
                 trade_count: v.trade_count,
@@ -1620,33 +2405,16 @@ export async function runPrereg001Study(options) {
           fdr_alpha: 0.05,
           horizons: exploratoryHorizons,
           h15_long_only: {
-            trade_count: longOnlyTrades.length,
-            mean_net_return_pct:
-              longOnlyTrades.length > 0
-                ? (longOnlyTrades.reduce((a, t) => a + t.net_return, 0) / longOnlyTrades.length) * 100
-                : 0,
-            win_rate_pct:
-              longOnlyTrades.length > 0
-                ? (longOnlyTrades.filter((t) => t.net_return > 0).length / longOnlyTrades.length) * 100
-                : 0,
+            trade_count: stPrimary.long_only_summary.trade_count,
+            mean_net_return_pct: stPrimary.long_only_summary.mean_net_return_pct,
+            win_rate_pct: stPrimary.long_only_summary.win_rate_pct,
           },
           h15_short_only: {
-            trade_count: shortOnlyTrades.length,
-            mean_net_return_pct:
-              shortOnlyTrades.length > 0
-                ? (shortOnlyTrades.reduce((a, t) => a + t.net_return, 0) / shortOnlyTrades.length) * 100
-                : 0,
-            win_rate_pct:
-              shortOnlyTrades.length > 0
-                ? (shortOnlyTrades.filter((t) => t.net_return > 0).length / shortOnlyTrades.length) * 100
-                : 0,
+            trade_count: stPrimary.short_only_summary.trade_count,
+            mean_net_return_pct: stPrimary.short_only_summary.mean_net_return_pct,
+            win_rate_pct: stPrimary.short_only_summary.win_rate_pct,
           },
-          ridge_oos_rank_correlation_H15: {
-            sample_count: ridgePredVals.length,
-            spearman_rho: ridgeCorr.spearman,
-            pearson_r: ridgeCorr.pearson,
-            p_value_raw: pRidge,
-          },
+          ridge_oos_rank_correlation_H15: stPrimary.ridge_corr,
           benjamini_hochberg_fdr_table: bhFdrResults,
         },
         section_8_decision_gate: {
@@ -1655,6 +2423,9 @@ export async function runPrereg001Study(options) {
           failed_criteria: decisionGate.failed_criteria,
         },
         runtime: {
+          from_cache: fromCache,
+          prepare_wall_time_sec: (meta.prepare_wall_time_ms ?? 0) / 1000,
+          prepare_peak_rss_mb: meta.prepare_peak_rss_mb ?? null,
           wall_time_ms: wallTimeMs,
           wall_time_sec: wallTimeMs / 1000,
           peak_sampled_rss_mb: peakSampledRssMb,
@@ -1668,10 +2439,15 @@ export async function runPrereg001Study(options) {
       const reportMd = formatStudyMarkdownReport(reportJson);
       const reportJsonPath = path.join(resolvedOut, 'prereg_001_dev_report.json');
       const reportMdPath = path.join(resolvedOut, 'prereg_001_dev_report.md');
-      fs.writeFileSync(reportJsonPath, JSON.stringify(reportJson, null, 2) + '\n', 'utf8');
-      fs.writeFileSync(reportMdPath, reportMd, 'utf8');
+      writeFileAtomic(reportJsonPath, JSON.stringify(reportJson, null, 2) + '\n', 'utf8');
+      writeFileAtomic(reportMdPath, reportMd, 'utf8');
 
-      logStage(`Completed! Verdict=${decisionGate.verdict} | Report written to "${reportMdPath}"`, t0);
+      if (cleanCheckpoints && fs.existsSync(checkpointsRoot)) {
+        fs.rmSync(checkpointsRoot, { recursive: true, force: true });
+        logStage(`Cleaned temporary checkpoint directory "${checkpointsRoot}"`);
+      }
+
+      logStage(`Completed! Verdict=${decisionGate.verdict} | Report written to "${reportMdPath}"`);
 
       return {
         reportJson,
@@ -1680,6 +2456,7 @@ export async function runPrereg001Study(options) {
           reportJsonPath,
           reportMdPath,
           runLogPath,
+          progressLogPath,
         },
       };
     } finally {
@@ -1713,7 +2490,7 @@ export function formatStudyMarkdownReport(r) {
     `- **dataset_identity_raw:** \`${r.dataset.dataset_identity_raw}\``,
     `- **Rentang Analisis DEV:** \`${r.dataset.analysis_range_utc}\` (\`${r.dataset.analysis_bars}\` bar analisis; \`${r.dataset.embargo_bars_held_out}\` bar embargo ditahan)`,
     `- **Jumlah Run DEV Tercatat:** \`${r.dev_run_count_total}\``,
-    `- **Runtime:** \`${r.runtime.wall_time_sec.toFixed(1)}s\` | Peak RSS: \`${r.runtime.peak_sampled_rss_mb.toFixed(1)} MB\` (OS max: \`${r.runtime.os_max_rss_mb.toFixed(1)} MB\`)`,
+    `- **Runtime:** \`${r.runtime.wall_time_sec.toFixed(1)}s\`${r.runtime.from_cache ? ` (Pass 1 cache: \`${r.runtime.prepare_wall_time_sec.toFixed(1)}s\`)` : ''} | Peak RSS: \`${r.runtime.peak_sampled_rss_mb.toFixed(1)} MB\` (OS max: \`${r.runtime.os_max_rss_mb.toFixed(1)} MB\`)`,
     ``,
     `## 1. Pemeriksaan Kesehatan Pipeline (Bagian 10 — Diperiksa Sebelum Membaca Edge)`,
     `- **Status Keseluruhan:** **\`${h.all_passed ? 'LULUS SEMUA' : 'GAGAL'}\`**`,
@@ -1799,6 +2576,12 @@ function parseCliArgs(argv) {
   let dir;
   let out;
   let workers = 2;
+  let prepareOnly = false;
+  let fromCache = false;
+  let fresh = false;
+  let cleanCheckpoints = false;
+  let emitFoldProgress = true;
+
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--dir' || a === '--out' || a === '--workers') {
@@ -1810,12 +2593,28 @@ function parseCliArgs(argv) {
     } else if (a.startsWith('--dir=')) dir = a.slice('--dir='.length);
     else if (a.startsWith('--out=')) out = a.slice('--out='.length);
     else if (a.startsWith('--workers=')) workers = Number.parseInt(a.slice('--workers='.length), 10);
+    else if (a === '--prepare-only') prepareOnly = true;
+    else if (a === '--from-cache' || a === '--resume') fromCache = true;
+    else if (a === '--fresh' || a === '--no-resume') fresh = true;
+    else if (a === '--clean-checkpoints') cleanCheckpoints = true;
+    else if (a === '--quiet-folds') emitFoldProgress = false;
     else throw new Error(`INVALID_CLI_ARGS: unknown flag "${a}"`);
   }
   if (!dir || !out) {
-    throw new Error('INVALID_CLI_ARGS: Usage: --dir <dev-csv-dir> --out <external-report-dir> [--workers 2]');
+    throw new Error(
+      'INVALID_CLI_ARGS: Usage: --dir <dev-csv-dir> --out <external-report-dir> [--workers 2] [--prepare-only | --from-cache] [--fresh] [--clean-checkpoints]',
+    );
   }
-  return { dir, out, numWorkers: Number.isSafeInteger(workers) && workers >= 1 ? workers : 2 };
+  return {
+    dir,
+    out,
+    numWorkers: Number.isSafeInteger(workers) && workers >= 1 ? workers : 2,
+    prepareOnly,
+    fromCache,
+    fresh,
+    cleanCheckpoints,
+    emitFoldProgress,
+  };
 }
 
 const isMain =
@@ -1826,7 +2625,11 @@ if (isMain) {
   try {
     const cli = parseCliArgs(process.argv.slice(2));
     const res = await runPrereg001Study(cli);
-    process.stdout.write(res.reportMd);
+    if (res.prepared) {
+      process.stdout.write(`PREREG_001_CACHE_READY: ${res.cacheDir}\n`);
+    } else {
+      process.stdout.write(res.reportMd);
+    }
   } catch (err) {
     console.error(`PREREG_001_RUNNER_ERROR: ${err instanceof Error ? err.message : String(err)}`);
     process.exit(1);

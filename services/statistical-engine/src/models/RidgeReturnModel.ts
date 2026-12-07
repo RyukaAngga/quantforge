@@ -35,33 +35,81 @@ export class RidgeReturnModel {
       throw new Error('Cannot fit RidgeReturnModel on empty dataset.');
     }
     const P = X[0].length;
+    const flatX = new Float64Array(N * P);
+    let ptr = 0;
+    for (let i = 0; i < N; i++) {
+      const row = X[i];
+      for (let j = 0; j < P; j++) {
+        flatX[ptr++] = row[j];
+      }
+    }
+    this.fitFlat(flatX, y, N, P);
+  }
 
-    // 1. Compute means for feature centering
+  /**
+   * Fits directly on a row-major contiguous Float64Array [N x P] without allocating boxed JS rows.
+   * Uses a single reusable centered row buffer and symmetric upper-triangle accumulation mirrored
+   * to the lower triangle (`Object.is` bit-identical to full P x P summation in row order).
+   */
+  fitFlat(flatX: Float64Array, y: ArrayLike<number>, N: number, P: number): void {
+    if (!Number.isSafeInteger(N) || N <= 0) {
+      throw new Error('Cannot fit RidgeReturnModel on empty dataset.');
+    }
+    if (!Number.isSafeInteger(P) || P < 0) {
+      throw new Error(`Invalid feature dimension P=${String(P)} for RidgeReturnModel.`);
+    }
+    if (flatX.length < N * P) {
+      throw new Error(`flatX length (${flatX.length}) < N * P (${N * P}).`);
+    }
+    if (y.length < N) {
+      throw new Error(`y length (${y.length}) < N (${N}).`);
+    }
+    const yArr = y instanceof Float64Array ? y : Float64Array.from({ length: N }, (_, i) => y[i]);
+
+    // 1. Compute means for feature centering (exact i = 0..N-1 summation order)
     this.meanX = new Array<number>(P).fill(0.0);
     for (let j = 0; j < P; j++) {
       let sum = 0.0;
-      for (let i = 0; i < N; i++) sum += X[i][j];
+      let off = j;
+      for (let i = 0; i < N; i++) {
+        sum += flatX[off];
+        off += P;
+      }
       this.meanX[j] = sum / N;
     }
 
     let sumY = 0.0;
-    for (let i = 0; i < N; i++) sumY += y[i];
+    for (let i = 0; i < N; i++) sumY += yArr[i];
     this.meanY = sumY / N;
 
-    // 2. Build X_c^T X_c + \lambda I matrix A [P x P] and vector b = X_c^T y_c [P]
+    // 2. Build symmetric X_c^T X_c + \lambda I matrix A [P x P] and vector b = X_c^T y_c [P]
     const A: number[][] = Array.from({ length: P }, () => new Array<number>(P).fill(0.0));
     const b: number[] = new Array<number>(P).fill(0.0);
+    const xc = new Float64Array(P);
+    const meanX = this.meanX;
+    const meanY = this.meanY;
 
+    let off = 0;
     for (let i = 0; i < N; i++) {
-      const y_c = y[i] - this.meanY;
+      const y_c = yArr[i] - meanY;
       for (let j = 0; j < P; j++) {
-        const xj_c = X[i][j] - this.meanX[j];
+        xc[j] = flatX[off + j] - meanX[j];
+      }
+      for (let j = 0; j < P; j++) {
+        const xj_c = xc[j];
         b[j] += xj_c * y_c;
-
-        for (let k = 0; k < P; k++) {
-          const xk_c = X[i][k] - this.meanX[k];
-          A[j][k] += xj_c * xk_c;
+        const rowA = A[j];
+        for (let k = j; k < P; k++) {
+          rowA[k] += xj_c * xc[k];
         }
+      }
+      off += P;
+    }
+
+    // Mirror exact upper triangle to lower triangle (IEEE-754 multiplication is strictly commutative)
+    for (let j = 0; j < P; j++) {
+      for (let k = j + 1; k < P; k++) {
+        A[k][j] = A[j][k];
       }
     }
 
@@ -108,6 +156,35 @@ export class RidgeReturnModel {
    */
   predict(X: number[][]): number[] {
     return X.map((x) => this.predictReturn(x));
+  }
+
+  /**
+   * Predicts continuous returns for N rows stored in a row-major contiguous Float64Array [N x P].
+   * Exact IEEE-754 operation order (`Object.is` bit-identical to `predict`).
+   */
+  predictFlat(flatX: Float64Array, N: number, P: number): number[] {
+    if (!this.isFitted) {
+      throw new Error('RidgeReturnModel must be fitted before calling predictFlat.');
+    }
+    if (P !== this.beta.length) {
+      throw new Error(`Feature dimension mismatch: expected ${this.beta.length}, received ${P}.`);
+    }
+    if (flatX.length < N * P) {
+      throw new Error(`flatX length (${flatX.length}) < N * P (${N * P}).`);
+    }
+    const out = new Array<number>(N);
+    const b0 = this.beta0;
+    const b = this.beta;
+    let off = 0;
+    for (let i = 0; i < N; i++) {
+      let yHat = b0;
+      for (let j = 0; j < P; j++) {
+        yHat += b[j] * flatX[off + j];
+      }
+      out[i] = yHat;
+      off += P;
+    }
+    return out;
   }
 
   /**
