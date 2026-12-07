@@ -42,6 +42,7 @@ export type {
   FoldValidityFailureReason,
   FoldValidityResult,
   FoldModelValidityVerifier,
+  GenerateDatasetOptions,
   EvaluatedFoldResult,
   ExpandingWalkForwardResult,
 } from './types.js';
@@ -92,3 +93,87 @@ export {
   sha256Canonical,
   compareIdentifier,
 } from './utils/CanonicalSerializer.js';
+
+export {
+  CANONICAL_ALL_V1,
+  CANDLE_OHLCV_STATS_V1,
+  OHLCV_ONLY_V1,
+  resolveFeatureSet,
+  extractStrictActiveFeatures,
+} from './features/FeatureSetRegistry.js';
+export type {
+  KnownFeatureSetVersion,
+  FeatureSetDefinition,
+  StrictFeatureExtractionResult,
+} from './features/FeatureSetRegistry.js';
+
+export {
+  EveryBarCandidateBuilder,
+  EVERY_BAR_PATTERN_ID,
+} from './candidates/EveryBarCandidateBuilder.js';
+export type { EveryBarStrideOptions } from './candidates/EveryBarCandidateBuilder.js';
+
+export { SeededRng } from './study/SeededRng.js';
+
+export {
+  computeQuantileThreshold,
+  computeMaxConcurrentPositions,
+  selectCausalTrades,
+} from './study/CausalQuantileSelector.js';
+export type {
+  CandidateExecutionMeta,
+  SelectedCausalTrade,
+  FoldSelectionDiagnostic,
+  FoldConsistencySummary,
+  CausalSelectionResult,
+  SelectCausalTradesParams,
+} from './study/CausalQuantileSelector.js';
+
+export {
+  UTC_DAY_US,
+  computeUtcBlockBootstrap,
+  computePairedUtcBlockBootstrapDiff,
+} from './study/UtcBlockBootstrap.js';
+export type {
+  TimestampedReturnTrade,
+  UtcDailyAggregate,
+  UtcBlockBootstrapParams,
+  UtcBlockBootstrapResult,
+  PairedUtcBlockBootstrapParams,
+  PairedUtcBlockBootstrapResult,
+} from './study/UtcBlockBootstrap.js';
+
+export {
+  evaluateRandomSelectionComparator,
+  evaluateRandomDirectionComparator,
+  evaluateCostStressGrid,
+} from './study/StudyComparators.js';
+export type {
+  RandomPoolCandidate,
+  RandomSelectionFoldInput,
+  RandomComparatorResult,
+  RandomDirectionMatchInput,
+  CostStressTradeInput,
+  CostStressPointResult,
+  CostStressGridResult,
+} from './study/StudyComparators.js';
+
+export {
+  buildDecileCalibrationTable,
+  benjaminiHochbergFdr,
+  evaluateDevDecisionGate,
+  evaluateHoldoutSixBlockConsistency,
+  evaluateHoldoutVerdict,
+} from './study/CalibrationAndFdr.js';
+export type {
+  CalibrationObservation,
+  DecileCalibrationRow,
+  ExploratoryHypothesisTest,
+  BenjaminiHochbergResult,
+  DevDecisionGateInputs,
+  DevDecisionGateResult,
+  HoldoutBlockSummary,
+  HoldoutSixBlockConsistencyResult,
+  HoldoutFinalVerdict,
+  HoldoutVerdictInputs,
+} from './study/CalibrationAndFdr.js';

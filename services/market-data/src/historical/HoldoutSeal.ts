@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
+import * as fss from 'node:fs';
 import * as path from 'node:path';
-import { compareIdentifier } from './CanonicalHashUtils.js';
+import { compareIdentifier, sha256FileStream } from './CanonicalHashUtils.js';
 
 export const HOLDOUT_LOCK_SCHEMA_VERSION = 'holdout-lock-v1.0.0' as const;
 
@@ -233,4 +234,68 @@ export async function unlockHoldout(
 
   await writeHoldoutLock(lockFilePath, updated);
   return updated;
+}
+
+export interface UnlockHoldoutVerifiedParams {
+  readonly unlocked_at_utc: string;
+  readonly git_commit: string;
+  readonly reason: string;
+  /** Mandatory 64-char hex SHA-256 of the committed pre-registration document (PREREG-001 Section 9.5 & 12). */
+  readonly expected_preregistration_sha256: string;
+  /** Optional directory containing extracted hold-out CSVs to verify against `holdout_files[].sha256_raw` before unlocking. */
+  readonly holdout_csv_dir?: string;
+}
+
+/**
+ * PREREG-001 Section 9.5 & Section 12 — Strict Pre-Registration & CSV-Hash Verified Hold-out Unlock.
+ *
+ * Enforces:
+ *  1. `expected_preregistration_sha256` MUST be provided as a valid 64-char lowercase hex SHA-256
+ *     and MUST equal `lock.preregistration_sha256` (throws `MISSING_PREREGISTRATION_HASH` / `PREREGISTRATION_HASH_MISMATCH`).
+ *  2. When `holdout_csv_dir` is supplied, every CSV listed in `lock.holdout_files` MUST exist on disk
+ *     and its raw streaming SHA-256 MUST equal `entry.sha256_raw` BEFORE lock state is mutated.
+ */
+export async function unlockHoldoutVerified(
+  lockFilePath: string,
+  params: UnlockHoldoutVerifiedParams,
+): Promise<HoldoutLockFile> {
+  if (
+    typeof params.expected_preregistration_sha256 !== 'string' ||
+    !SHA256_HEX_RE.test(params.expected_preregistration_sha256)
+  ) {
+    throw new Error(
+      `MISSING_PREREGISTRATION_HASH: expected_preregistration_sha256 must be a non-empty 64-char hex SHA-256 (received: "${String(params.expected_preregistration_sha256)}")`,
+    );
+  }
+
+  const current = await readHoldoutLock(lockFilePath);
+  if (params.expected_preregistration_sha256 !== current.preregistration_sha256) {
+    throw new Error(
+      `PREREGISTRATION_HASH_MISMATCH: expected "${params.expected_preregistration_sha256}" !== locked "${current.preregistration_sha256}"`,
+    );
+  }
+
+  if (params.holdout_csv_dir !== undefined) {
+    for (const entry of current.holdout_files) {
+      const csvPath = path.join(params.holdout_csv_dir, entry.filename);
+      if (!fss.existsSync(csvPath)) {
+        throw new Error(
+          `HOLDOUT_FILE_MISSING: expected hold-out CSV "${entry.filename}" not found in "${params.holdout_csv_dir}"`,
+        );
+      }
+      const { sha256: actualSha } = await sha256FileStream(csvPath);
+      if (actualSha !== entry.sha256_raw) {
+        throw new Error(
+          `HOLDOUT_CSV_HASH_MISMATCH: "${entry.filename}" sha256 "${actualSha}" !== locked "${entry.sha256_raw}"`,
+        );
+      }
+    }
+  }
+
+  return unlockHoldout(lockFilePath, {
+    unlocked_at_utc: params.unlocked_at_utc,
+    git_commit: params.git_commit,
+    reason: params.reason,
+    expected_preregistration_sha256: params.expected_preregistration_sha256,
+  });
 }

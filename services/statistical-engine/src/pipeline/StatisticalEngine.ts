@@ -2,6 +2,7 @@ import type { CanonicalCandleEvent } from '@quantforge/event-schema';
 import type { FeatureVector } from '@quantforge/feature-engine';
 import type { PatternMatchEvent } from '@quantforge/pattern-engine';
 import type {
+  MetaLabelCandidate,
   MetaFeatureVector,
   DatasetSample,
   TargetHorizon,
@@ -16,11 +17,18 @@ import type {
   EvaluatedFoldResult,
   FoldManifestEntry,
   UnpredictedReason,
+  GenerateDatasetOptions,
 } from '../types.js';
 
 import { StatisticalEngineConfig } from '../config/StatisticalEngineConfig.js';
 import { MetaLabelCandidateBuilder } from '../candidates/MetaLabelCandidateBuilder.js';
 import { MetaFeatureBuilder, CANONICAL_FEATURE_NAMES } from '../features/MetaFeatureBuilder.js';
+import {
+  resolveFeatureSet,
+  extractStrictActiveFeatures,
+  CANONICAL_ALL_V1,
+} from '../features/FeatureSetRegistry.js';
+import { computeQuantileThreshold } from '../study/CausalQuantileSelector.js';
 import { MetaLabelBuilder } from '../labels/MetaLabelBuilder.js';
 import { ResearchCostModel } from '../cost/ResearchCostModel.js';
 import { LogisticMetaModel } from '../models/LogisticMetaModel.js';
@@ -78,19 +86,63 @@ export class StatisticalEngine {
     candles: CanonicalCandleEvent[],
     marketSnapshotsMap: Map<number, FeatureVector>,
     horizons: TargetHorizon[] = [...this.config.supported_horizons],
+    options?: GenerateDatasetOptions,
   ): DatasetSample[] {
     const candidates = this.candidateBuilder.buildCandidateBatch(matches);
+    return this.generateDatasetFromCandidates(
+      candidates,
+      candles,
+      marketSnapshotsMap,
+      horizons,
+      options,
+    );
+  }
+
+  /**
+   * Generates DatasetSamples directly from pre-built MetaLabelCandidates (supports both System 1
+   * pattern candidates and EveryBarCandidateBuilder stride ablation candidates).
+   */
+  generateDatasetFromCandidates(
+    candidates: readonly MetaLabelCandidate[],
+    candles: CanonicalCandleEvent[],
+    marketSnapshotsMap: Map<number, FeatureVector>,
+    horizons: TargetHorizon[] = [...this.config.supported_horizons],
+    options?: GenerateDatasetOptions,
+  ): DatasetSample[] {
+    const featureSetVersion = options?.feature_set_version ?? CANONICAL_ALL_V1;
+    const featureSet = resolveFeatureSet(featureSetVersion);
+    const useStrict = options?.strict_feature_validity ?? featureSet.strict_normalization_status;
+
     const samples: DatasetSample[] = [];
 
     for (const cand of candidates) {
       const snapshot = marketSnapshotsMap.get(cand.candidate_timestamp_us);
       if (!snapshot) continue;
 
-      const featureVec = this.featureBuilder.buildMetaFeatures(cand, snapshot);
+      let featuresMap: Record<string, number>;
+      let featValid = true;
+      let featInvalidReason: DatasetSample['exclusion_reason'] = null;
+
+      if (!useStrict && featureSet.version === CANONICAL_ALL_V1) {
+        const featureVec = this.featureBuilder.buildMetaFeatures(cand, snapshot);
+        featuresMap = featureVec.feature_map;
+      } else {
+        const extracted = extractStrictActiveFeatures(cand, snapshot, featureSet, useStrict);
+        featuresMap = extracted.features;
+        featValid = extracted.is_valid;
+        featInvalidReason = extracted.invalid_reason;
+      }
 
       for (const H of horizons) {
         const label = this.labelBuilder.buildLabel(cand, H, candles);
         const sample_id = `ms_${cand.candidate_id}_H${H}`;
+
+        const isMlReady = featValid && label.is_valid;
+        const exclusionReason = !featValid
+          ? (featInvalidReason ?? 'INVALID_FEATURE')
+          : label.is_valid
+            ? null
+            : (label.exclusion_reason ?? 'MISSING_TARGET');
 
         samples.push({
           sample_id,
@@ -103,11 +155,11 @@ export class StatisticalEngine {
           horizon: H,
           timestamp_us: cand.candidate_timestamp_us,
           candidate_candle_index: cand.candidate_candle_index,
-          features: featureVec.feature_map,
+          features: featuresMap,
           binary_meta_label: label.binary_meta_label,
           continuous_target: label.continuous_target,
-          is_ml_ready: label.is_valid,
-          exclusion_reason: label.is_valid ? null : (label.exclusion_reason ?? 'MISSING_TARGET'),
+          is_ml_ready: isMlReady,
+          exclusion_reason: exclusionReason,
         });
       }
     }
@@ -148,6 +200,9 @@ export class StatisticalEngine {
       );
     }
 
+    const featureSet = resolveFeatureSet(feature_set_version);
+    const activeFeatureNames = featureSet.active_features;
+
     const maxSupportedHorizon = Math.max(...this.config.supported_horizons) as TargetHorizon;
     const wf = new ExpandingWalkForward({
       max_horizon: walkForwardConfig?.max_horizon ?? maxSupportedHorizon,
@@ -177,7 +232,7 @@ export class StatisticalEngine {
       seenCandidateIds.add(s.candidate_id);
     }
 
-    const rawFolds = wf.generateFolds(filtered, candles.length, horizon);
+    const rawFolds = wf.generateFolds(filtered, candles.length, horizon, activeFeatureNames);
     const firstValStart = wf.getFirstValStartCandleIndex();
     const lastValEnd =
       rawFolds.length > 0 ? rawFolds[rawFolds.length - 1].val_end_candle_index : -1;
@@ -248,6 +303,7 @@ export class StatisticalEngine {
           ridge_weights: null,
           logistic_lineage: null,
           ridge_lineage: null,
+          train_p_meta_q90: null,
         });
 
         manifestEntries.push({
@@ -267,12 +323,14 @@ export class StatisticalEngine {
       const trainSamples = fold.train_indices.map((idx) => filtered[idx]);
       const valSamples = fold.val_indices.map((idx) => filtered[idx]);
 
-      const X_train = this._buildStrictFeatureMatrix(trainSamples);
+      const X_train = this._buildStrictFeatureMatrix(trainSamples, activeFeatureNames);
       const y_bin_train = trainSamples.map((s) => s.binary_meta_label as number);
       const y_cont_train = trainSamples.map((s) => s.continuous_target as number);
 
       const logisticModel = new LogisticMetaModel(this.config);
       logisticModel.fit(X_train, y_bin_train);
+      const trainLogProbs = logisticModel.predict(X_train);
+      const trainPMetaQ90 = computeQuantileThreshold(trainLogProbs, 0.9);
 
       const ridgeModel = new RidgeReturnModel(this.config);
       ridgeModel.fit(X_train, y_cont_train);
@@ -335,7 +393,7 @@ export class StatisticalEngine {
       // Priority 5 (E2 / E3): split valSamples into valid-feature vs invalid-feature
       const validValSamples: DatasetSample[] = [];
       for (const s of valSamples) {
-        if (!hasValidFeatures(s)) {
+        if (!hasValidFeatures(s, activeFeatureNames)) {
           markUnpredicted(s.candidate_id, 'INVALID_FEATURES');
         } else {
           validValSamples.push(s);
@@ -348,7 +406,7 @@ export class StatisticalEngine {
       const foldRidgeActuals: number[] = [];
 
       if (validValSamples.length > 0) {
-        const X_val = this._buildStrictFeatureMatrix(validValSamples);
+        const X_val = this._buildStrictFeatureMatrix(validValSamples, activeFeatureNames);
         const valProbs = logisticModel.predict(X_val);
         const valReturns = ridgeModel.predict(X_val);
 
@@ -400,6 +458,7 @@ export class StatisticalEngine {
         ridge_weights: ridgeModel.getWeights(),
         logistic_lineage: logisticLineage,
         ridge_lineage: ridgeLineage,
+        train_p_meta_q90: trainPMetaQ90,
       });
 
       manifestEntries.push({
@@ -625,23 +684,26 @@ export class StatisticalEngine {
   }
 
   /**
-   * E3: Strict canonical feature matrix construction with ZERO silent 0.0 coercion.
-   * Throws INVALID_FEATURE_VALUE if any of the 23 canonical features is missing or non-finite.
+   * E3 / Phase 5.2b: Strict canonical feature matrix construction over activeFeatureNames
+   * with ZERO silent 0.0 coercion. Throws INVALID_FEATURE_VALUE if any active feature is missing or non-finite.
    */
-  private _buildStrictFeatureMatrix(samples: readonly DatasetSample[]): number[][] {
-    const P = CANONICAL_FEATURE_NAMES.length;
+  private _buildStrictFeatureMatrix(
+    samples: readonly DatasetSample[],
+    activeFeatureNames: readonly string[] = CANONICAL_FEATURE_NAMES,
+  ): number[][] {
+    const P = activeFeatureNames.length;
     const matrix: number[][] = new Array(samples.length);
 
     for (let i = 0; i < samples.length; i++) {
       const s = samples[i];
-      if (!hasValidFeatures(s)) {
+      if (!hasValidFeatures(s, activeFeatureNames)) {
         throw new Error(
           `INVALID_FEATURE_VALUE: sample "${s.candidate_id}" failed hasValidFeatures() predicate`,
         );
       }
       const row = new Array<number>(P);
       for (let j = 0; j < P; j++) {
-        const name = CANONICAL_FEATURE_NAMES[j];
+        const name = activeFeatureNames[j];
         const val = s.features[name];
         if (typeof val !== 'number' || !Number.isFinite(val)) {
           throw new Error(
