@@ -31,6 +31,10 @@ export class LogisticMetaModel {
   /**
    * Fits L2-regularized logistic regression model via batch gradient descent.
    *
+   * Phase 5.2b bit-identical optimization: packs X once into a contiguous Float64Array and fuses
+   * loss + next-iteration gradient evaluation into a single pass per candidate step, preserving
+   * exact left-to-right IEEE-754 floating-point operation order (`Object.is` identical weights).
+   *
    * @param X Feature matrix [N x P]
    * @param y Target binary labels [N] (0 or 1)
    */
@@ -41,45 +45,99 @@ export class LogisticMetaModel {
     }
     const P = X[0].length;
 
+    const flatX = new Float64Array(N * P);
+    let ptr = 0;
+    for (let i = 0; i < N; i++) {
+      const row = X[i];
+      for (let j = 0; j < P; j++) {
+        flatX[ptr++] = row[j];
+      }
+    }
+
     // Deterministic zero initialization
-    this.beta0 = 0.0;
-    this.beta = new Array<number>(P).fill(0.0);
+    let beta0 = 0.0;
+    const beta = new Float64Array(P);
+    let gradBeta0 = 0.0;
+    const gradBeta = new Float64Array(P);
+    const candGradBeta = new Float64Array(P);
+    const newBeta = new Float64Array(P);
+    const stepSize = this.learningRate;
+    const eps = 1e-15;
+    const oneMinusEps = 1.0 - eps;
 
-    let stepSize = this.learningRate;
-    let prevLoss = this._computeLoss(X, y, this.beta0, this.beta);
-
-    for (let iter = 0; iter < this.maxIters; iter++) {
-      // Compute predictions p_i and gradients
-      let gradBeta0 = 0.0;
-      const gradBeta = new Array<number>(P).fill(0.0);
+    const lossAndGrad = (
+      b0: number,
+      b: Float64Array,
+      outGrad: Float64Array,
+    ): { loss: number; g0: number } => {
+      let nll = 0.0;
+      let g0 = 0.0;
+      outGrad.fill(0.0);
+      let off = 0;
 
       for (let i = 0; i < N; i++) {
-        const p_i = this._predictProbRow(X[i], this.beta0, this.beta);
-        const diff = p_i - y[i];
-        gradBeta0 += diff;
-
+        let z = b0;
         for (let j = 0; j < P; j++) {
-          gradBeta[j] += diff * X[i][j];
+          z += b[j] * flatX[off + j];
         }
+        let p: number;
+        if (z >= 40) {
+          p = oneMinusEps;
+        } else if (z <= -40) {
+          p = eps;
+        } else {
+          const raw = 1.0 / (1.0 + Math.exp(-z));
+          p = raw < eps ? eps : raw > oneMinusEps ? oneMinusEps : raw;
+        }
+        const safeP = p < eps ? eps : p > oneMinusEps ? oneMinusEps : p;
+        const yi = y[i];
+        if (yi === 1) {
+          nll -= Math.log(safeP);
+        } else if (yi === 0) {
+          nll -= Math.log(1.0 - safeP);
+        } else {
+          nll -= yi * Math.log(safeP) + (1.0 - yi) * Math.log(1.0 - safeP);
+        }
+
+        const diff = p - yi;
+        g0 += diff;
+        for (let j = 0; j < P; j++) {
+          outGrad[j] += diff * flatX[off + j];
+        }
+        off += P;
       }
 
-      // Average gradient across N
-      gradBeta0 /= N;
+      nll /= N;
+      let l2 = 0.0;
       for (let j = 0; j < P; j++) {
+        const bj = b[j];
+        l2 += bj * bj;
         // P5: Add L2 penalty ONLY to feature coefficients \beta_j, NOT to intercept \beta_0
-        gradBeta[j] = gradBeta[j] / N + this.lambdaVal * this.beta[j];
+        outGrad[j] = outGrad[j] / N + this.lambdaVal * bj;
       }
 
+      return { loss: nll + 0.5 * this.lambdaVal * l2, g0: g0 / N };
+    };
+
+    const init = lossAndGrad(beta0, beta, gradBeta);
+    let prevLoss = init.loss;
+    gradBeta0 = init.g0;
+
+    for (let iter = 0; iter < this.maxIters; iter++) {
       // Backtracking line search
       let currentStep = stepSize;
-      let newBeta0 = this.beta0;
-      let newBeta = [...this.beta];
+      let newBeta0 = beta0;
       let newLoss = prevLoss;
+      let nextG0 = 0.0;
 
       for (let lineSearch = 0; lineSearch < 10; lineSearch++) {
-        newBeta0 = this.beta0 - currentStep * gradBeta0;
-        newBeta = this.beta.map((b, j) => b - currentStep * gradBeta[j]);
-        newLoss = this._computeLoss(X, y, newBeta0, newBeta);
+        newBeta0 = beta0 - currentStep * gradBeta0;
+        for (let j = 0; j < P; j++) {
+          newBeta[j] = beta[j] - currentStep * gradBeta[j];
+        }
+        const res = lossAndGrad(newBeta0, newBeta, candGradBeta);
+        newLoss = res.loss;
+        nextG0 = res.g0;
 
         if (newLoss <= prevLoss || currentStep < 1e-8) {
           break;
@@ -88,15 +146,19 @@ export class LogisticMetaModel {
       }
 
       const diffLoss = Math.abs(prevLoss - newLoss);
-      this.beta0 = newBeta0;
-      this.beta = newBeta;
+      beta0 = newBeta0;
+      beta.set(newBeta);
       prevLoss = newLoss;
+      gradBeta0 = nextG0;
+      gradBeta.set(candGradBeta);
 
       if (diffLoss < this.tolerance) {
         break;
       }
     }
 
+    this.beta0 = beta0;
+    this.beta = Array.from(beta);
     this.isFitted = true;
   }
 
@@ -141,27 +203,5 @@ export class LogisticMetaModel {
       z += b[j] * x[j];
     }
     return this._sigmoid(z);
-  }
-
-  private _computeLoss(X: number[][], y: number[], b0: number, b: number[]): number {
-    const N = X.length;
-    const eps = 1e-15;
-    let nll = 0.0;
-
-    for (let i = 0; i < N; i++) {
-      const p = this._predictProbRow(X[i], b0, b);
-      const safeP = Math.max(eps, Math.min(1.0 - eps, p));
-      nll -= y[i] * Math.log(safeP) + (1.0 - y[i]) * Math.log(1.0 - safeP);
-    }
-
-    nll /= N;
-
-    // L2 penalty on feature weights only
-    let l2 = 0.0;
-    for (let j = 0; j < b.length; j++) {
-      l2 += b[j] * b[j];
-    }
-
-    return nll + 0.5 * this.lambdaVal * l2;
   }
 }

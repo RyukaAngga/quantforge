@@ -15,6 +15,7 @@ import {
 import {
   StatisticalEngine,
   StatisticalEngineConfig,
+  LogisticMetaModel,
   CANONICAL_FEATURE_NAMES,
   resolveFeatureSet,
   CANDLE_OHLCV_STATS_V1,
@@ -551,5 +552,101 @@ describe('Phase 5.2b — Study Prerequisites (PREREG-001 Section 12)', () => {
     });
     expect(unlocked.status).toBe('UNLOCKED_ONCE');
     expect(unlocked.unlock_count).toBe(1);
+  });
+
+  it('(8) LogisticMetaModel fused Float64Array solver is bit-identical (Object.is) to reference two-pass solver across normal and backtracking regimes', () => {
+    function fitReferenceTwoPass(
+      X: number[][],
+      y: number[],
+      lambdaVal: number,
+      maxIters: number,
+      lr: number,
+      tol: number,
+    ) {
+      const N = X.length;
+      const P = X[0].length;
+      const eps = 1e-15;
+      const sigmoid = (z: number) => {
+        if (z >= 40) return 1.0 - eps;
+        if (z <= -40) return eps;
+        const p = 1.0 / (1.0 + Math.exp(-z));
+        return Math.max(eps, Math.min(1.0 - eps, p));
+      };
+      const predRow = (x: number[], b0: number, b: number[]) => {
+        let z = b0;
+        for (let j = 0; j < b.length; j++) z += b[j] * x[j];
+        return sigmoid(z);
+      };
+      const compLoss = (b0: number, b: number[]) => {
+        let nll = 0.0;
+        for (let i = 0; i < N; i++) {
+          const p = predRow(X[i], b0, b);
+          const safeP = Math.max(eps, Math.min(1.0 - eps, p));
+          nll -= y[i] * Math.log(safeP) + (1.0 - y[i]) * Math.log(1.0 - safeP);
+        }
+        nll /= N;
+        let l2 = 0.0;
+        for (let j = 0; j < b.length; j++) l2 += b[j] * b[j];
+        return nll + 0.5 * lambdaVal * l2;
+      };
+
+      let beta0 = 0.0;
+      let beta = new Array<number>(P).fill(0.0);
+      let prevLoss = compLoss(beta0, beta);
+      for (let iter = 0; iter < maxIters; iter++) {
+        let gradBeta0 = 0.0;
+        const gradBeta = new Array<number>(P).fill(0.0);
+        for (let i = 0; i < N; i++) {
+          const p_i = predRow(X[i], beta0, beta);
+          const diff = p_i - y[i];
+          gradBeta0 += diff;
+          for (let j = 0; j < P; j++) gradBeta[j] += diff * X[i][j];
+        }
+        gradBeta0 /= N;
+        for (let j = 0; j < P; j++) gradBeta[j] = gradBeta[j] / N + lambdaVal * beta[j];
+
+        let currentStep = lr;
+        let newBeta0 = beta0;
+        let newBeta = [...beta];
+        let newLoss = prevLoss;
+        for (let ls = 0; ls < 10; ls++) {
+          newBeta0 = beta0 - currentStep * gradBeta0;
+          newBeta = beta.map((b, j) => b - currentStep * gradBeta[j]);
+          newLoss = compLoss(newBeta0, newBeta);
+          if (newLoss <= prevLoss || currentStep < 1e-8) break;
+          currentStep *= 0.5;
+        }
+        const diffLoss = Math.abs(prevLoss - newLoss);
+        beta0 = newBeta0;
+        beta = newBeta;
+        prevLoss = newLoss;
+        if (diffLoss < tol) break;
+      }
+      return { beta0, beta };
+    }
+
+    for (const [seed, lr] of [
+      [101, 0.1],
+      [202, 25.0], // forces multi-step backtracking line search!
+    ] as const) {
+      const rng = new SeededRng(seed);
+      const N = 400;
+      const P = 21;
+      const X = Array.from({ length: N }, () =>
+        Array.from({ length: P }, () => (rng.nextFloat() - 0.5) * 4),
+      );
+      const y = Array.from({ length: N }, (_, i) => (X[i][0] + X[i][1] + (rng.nextFloat() - 0.8) > 0 ? 1 : 0));
+
+      const cfg = new StatisticalEngineConfig({ logistic_learning_rate: lr });
+      const model = new LogisticMetaModel(cfg);
+      model.fit(X, y);
+      const wFast = model.getWeights();
+      const wRef = fitReferenceTwoPass(X, y, 1.0, 1000, lr, 1e-6);
+
+      expect(Object.is(wFast.beta0, wRef.beta0)).toBe(true);
+      for (let j = 0; j < P; j++) {
+        expect(Object.is(wFast.beta[j], wRef.beta[j])).toBe(true);
+      }
+    }
   });
 });
