@@ -16,6 +16,7 @@ import {
   StatisticalEngine,
   StatisticalEngineConfig,
   LogisticMetaModel,
+  RidgeReturnModel,
   CANONICAL_FEATURE_NAMES,
   resolveFeatureSet,
   CANDLE_OHLCV_STATS_V1,
@@ -647,6 +648,117 @@ describe('Phase 5.2b — Study Prerequisites (PREREG-001 Section 12)', () => {
       for (let j = 0; j < P; j++) {
         expect(Object.is(wFast.beta[j], wRef.beta[j])).toBe(true);
       }
+    }
+  });
+
+  it('(9) LogisticMetaModel & RidgeReturnModel fitFlat/predictFlat are Object.is bit-identical to fit/predict and naive full P x P Ridge', () => {
+    const rng = new SeededRng(909);
+    const N = 350;
+    const Mval = 80;
+    const P = 21;
+    const X = Array.from({ length: N }, () =>
+      Array.from({ length: P }, () => (rng.nextFloat() - 0.5) * 3.5),
+    );
+    const Xval = Array.from({ length: Mval }, () =>
+      Array.from({ length: P }, () => (rng.nextFloat() - 0.5) * 3.5),
+    );
+    const yBin = Array.from({ length: N }, (_, i) => (X[i][0] - 0.5 * X[i][3] + (rng.nextFloat() - 0.5) > 0 ? 1 : 0));
+    const yCont = Array.from({ length: N }, (_, i) => 0.002 * X[i][0] - 0.001 * X[i][2] + (rng.nextFloat() - 0.5) * 0.005);
+
+    const flatX = new Float64Array((N + 17) * P); // over-allocated prefix buffer (mimics expanding walk-forward!)
+    for (let i = 0; i < N; i++) {
+      for (let j = 0; j < P; j++) flatX[i * P + j] = X[i][j];
+    }
+    const flatXval = new Float64Array((Mval + 5) * P);
+    for (let i = 0; i < Mval; i++) {
+      for (let j = 0; j < P; j++) flatXval[i * P + j] = Xval[i][j];
+    }
+    const flatYBin = new Float64Array(N + 17);
+    const flatYCont = new Float64Array(N + 17);
+    for (let i = 0; i < N; i++) {
+      flatYBin[i] = yBin[i];
+      flatYCont[i] = yCont[i];
+    }
+
+    const cfg = new StatisticalEngineConfig();
+    const logBox = new LogisticMetaModel(cfg);
+    logBox.fit(X, yBin);
+    const logFlat = new LogisticMetaModel(cfg);
+    logFlat.fitFlat(flatX, flatYBin, N, P);
+
+    expect(Object.is(logFlat.getWeights().beta0, logBox.getWeights().beta0)).toBe(true);
+    for (let j = 0; j < P; j++) {
+      expect(Object.is(logFlat.getWeights().beta[j], logBox.getWeights().beta[j])).toBe(true);
+    }
+    const lpBox = logBox.predict(Xval);
+    const lpFlat = logFlat.predictFlat(flatXval, Mval, P);
+    for (let i = 0; i < Mval; i++) {
+      expect(Object.is(lpFlat[i], lpBox[i])).toBe(true);
+    }
+
+    // Naive full P x P Ridge accumulation reference oracle (pre-optimization formula)
+    const meanX = new Array<number>(P).fill(0.0);
+    for (let j = 0; j < P; j++) {
+      let s = 0.0;
+      for (let i = 0; i < N; i++) s += X[i][j];
+      meanX[j] = s / N;
+    }
+    let sY = 0.0;
+    for (let i = 0; i < N; i++) sY += yCont[i];
+    const meanY = sY / N;
+    const Aref = Array.from({ length: P }, () => new Array<number>(P).fill(0.0));
+    const bref = new Array<number>(P).fill(0.0);
+    for (let i = 0; i < N; i++) {
+      const yc = yCont[i] - meanY;
+      for (let j = 0; j < P; j++) {
+        const xjc = X[i][j] - meanX[j];
+        bref[j] += xjc * yc;
+        for (let k = 0; k < P; k++) {
+          Aref[j][k] += xjc * (X[i][k] - meanX[k]);
+        }
+      }
+    }
+    for (let j = 0; j < P; j++) Aref[j][j] += cfg.ridge_lambda;
+    // Cholesky solve on Aref, bref
+    const L = Array.from({ length: P }, () => new Array<number>(P).fill(0.0));
+    for (let i = 0; i < P; i++) {
+      for (let j = 0; j <= i; j++) {
+        let sum = Aref[i][j];
+        for (let k = 0; k < j; k++) sum -= L[i][k] * L[j][k];
+        L[i][j] = i === j ? Math.sqrt(sum) : sum / L[j][j];
+      }
+    }
+    const z = new Array<number>(P).fill(0.0);
+    for (let i = 0; i < P; i++) {
+      let sum = bref[i];
+      for (let k = 0; k < i; k++) sum -= L[i][k] * z[k];
+      z[i] = sum / L[i][i];
+    }
+    const refBeta = new Array<number>(P).fill(0.0);
+    for (let i = P - 1; i >= 0; i--) {
+      let sum = z[i];
+      for (let k = i + 1; k < P; k++) sum -= L[k][i] * refBeta[k];
+      refBeta[i] = sum / L[i][i];
+    }
+    let dot = 0.0;
+    for (let j = 0; j < P; j++) dot += refBeta[j] * meanX[j];
+    const refBeta0 = meanY - dot;
+
+    const ridgeBox = new RidgeReturnModel(cfg);
+    ridgeBox.fit(X, yCont);
+    const ridgeFlat = new RidgeReturnModel(cfg);
+    ridgeFlat.fitFlat(flatX, flatYCont, N, P);
+
+    expect(Object.is(ridgeFlat.getWeights().beta0, ridgeBox.getWeights().beta0)).toBe(true);
+    expect(Object.is(ridgeFlat.getWeights().beta0, refBeta0)).toBe(true);
+    for (let j = 0; j < P; j++) {
+      expect(Object.is(ridgeFlat.getWeights().beta[j], ridgeBox.getWeights().beta[j])).toBe(true);
+      expect(Object.is(ridgeFlat.getWeights().beta[j], refBeta[j])).toBe(true);
+    }
+    const rpBox = ridgeBox.predict(Xval);
+    const rpFlat = ridgeFlat.predictFlat(flatXval, Mval, P);
+    for (let i = 0; i < Mval; i++) {
+      expect(Object.is(rpFlat[i], rpBox[i])).toBe(true);
     }
   });
 });

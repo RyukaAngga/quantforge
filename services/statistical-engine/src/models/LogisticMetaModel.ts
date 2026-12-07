@@ -54,6 +54,28 @@ export class LogisticMetaModel {
       }
     }
 
+    this.fitFlat(flatX, y, N, P);
+  }
+
+  /**
+   * Fits directly on a row-major contiguous Float64Array [N x P] without allocating boxed JS rows.
+   * Preserves exact left-to-right IEEE-754 operation order (`Object.is` bit-identical to `fit`).
+   */
+  fitFlat(flatX: Float64Array, y: ArrayLike<number>, N: number, P: number): void {
+    if (!Number.isSafeInteger(N) || N <= 0) {
+      throw new Error('Cannot fit LogisticMetaModel on empty dataset.');
+    }
+    if (!Number.isSafeInteger(P) || P < 0) {
+      throw new Error(`Invalid feature dimension P=${String(P)} for LogisticMetaModel.`);
+    }
+    if (flatX.length < N * P) {
+      throw new Error(`flatX length (${flatX.length}) < N * P (${N * P}).`);
+    }
+    if (y.length < N) {
+      throw new Error(`y length (${y.length}) < N (${N}).`);
+    }
+    const yArr = y instanceof Float64Array ? y : Float64Array.from({ length: N }, (_, i) => y[i]);
+
     // Deterministic zero initialization
     let beta0 = 0.0;
     const beta = new Float64Array(P);
@@ -90,7 +112,7 @@ export class LogisticMetaModel {
           p = raw < eps ? eps : raw > oneMinusEps ? oneMinusEps : raw;
         }
         const safeP = p < eps ? eps : p > oneMinusEps ? oneMinusEps : p;
-        const yi = y[i];
+        const yi = yArr[i];
         if (yi === 1) {
           nll -= Math.log(safeP);
         } else if (yi === 0) {
@@ -177,6 +199,35 @@ export class LogisticMetaModel {
    */
   predict(X: number[][]): number[] {
     return X.map((x) => this.predictProbability(x));
+  }
+
+  /**
+   * Predicts probabilities for N rows stored in a row-major contiguous Float64Array [N x P].
+   * Exact IEEE-754 operation order (`Object.is` bit-identical to `predict`).
+   */
+  predictFlat(flatX: Float64Array, N: number, P: number): number[] {
+    if (!this.isFitted) {
+      throw new Error('LogisticMetaModel must be fitted before calling predictFlat.');
+    }
+    if (P !== this.beta.length) {
+      throw new Error(`Feature dimension mismatch: expected ${this.beta.length}, received ${P}.`);
+    }
+    if (flatX.length < N * P) {
+      throw new Error(`flatX length (${flatX.length}) < N * P (${N * P}).`);
+    }
+    const out = new Array<number>(N);
+    const b0 = this.beta0;
+    const b = this.beta;
+    let off = 0;
+    for (let i = 0; i < N; i++) {
+      let z = b0;
+      for (let j = 0; j < P; j++) {
+        z += b[j] * flatX[off + j];
+      }
+      out[i] = this._sigmoid(z);
+      off += P;
+    }
+    return out;
   }
 
   /**
