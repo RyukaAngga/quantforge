@@ -1,177 +1,182 @@
 # QuantForge
 
-**Laboratorium Riset Data Pasar Kuantitatif dan Simulasi Paper Execution Deterministik (Local-First & Offline-Capable)**
+**Platform riset data pasar kuantitatif dan simulasi paper execution deterministik (100% lokal & offline-capable).**
 
-![TypeScript 5.7](https://img.shields.io/badge/TypeScript-5.7-3178C6?style=flat-square)
-![Node.js ESM](https://img.shields.io/badge/Runtime-Node.js_ESM-339933?style=flat-square)
-![Vitest 2.1](https://img.shields.io/badge/Tests-214_Passing-6E9F18?style=flat-square)
-![Storage PostgreSQL and InMemory](https://img.shields.io/badge/Storage-PostgreSQL_%2B_InMemory-4169E1?style=flat-square)
-![Zod 3.24](https://img.shields.io/badge/Validation-Zod_3.24-3E67B1?style=flat-square)
-![Phase Status](https://img.shields.io/badge/Fase_1--5-Terimplementasi-1F6FEB?style=flat-square)
-![Phase 6 Planned](https://img.shields.io/badge/Fase_6-Direncanakan_(v2.14)-6E7781?style=flat-square)
-![Local-First Offline](https://img.shields.io/badge/AI%2FML-100%25_Lokal_%26_Offline-0F766E?style=flat-square)
-
-QuantForge adalah platform eksperimen kuantitatif untuk menguji apakah keunggulan statistik (*statistical edge*) pada data pasar kripto (`BTC/USDT`, `1m`) benar-benar ada dan dapat direproduksi di bawah validasi bebas kebocoran data (*zero-leakage*) serta simulasi eksekusi kertas deterministik.
-
-> **Prinsip Arsitektur Permanen:** **Local-first** (seluruh komputasi berjalan lokal) | **Local AI/ML** (System 1 & System 2 tanpa API AI pihak ketiga) | **Offline-capable** (training, inferensi, backtest, dan paper execution berjalan tanpa internet) | **External data optional** (koneksi eksternal hanya opsional untuk mengambil data pasar) | **No vendor lock-in** (nol ketergantungan pada OpenRouter, OpenAI, Gemini, atau Claude API).
+[![TypeScript 5.7](https://img.shields.io/badge/TypeScript-5.7-3178C6?style=flat-square)](https://www.typescriptlang.org/)
+[![Node.js ESM](https://img.shields.io/badge/Node.js-ESM_%3E%3D20-339933?style=flat-square)](https://nodejs.org/)
+[![Tests](https://img.shields.io/badge/Tests-314%2F314_Passing_(56_files)-2EA043?style=flat-square)](#status-modul--hasil-pengujian)
+[![Baseline](https://img.shields.io/badge/Baseline-phase5.2b--v2--accepted-1F6FEB?style=flat-square)](#status-modul--hasil-pengujian)
+[![Local-First](https://img.shields.io/badge/AI%2FML-100%25_Lokal_%26_Offline-0F766E?style=flat-square)](#prinsip-arsitektur)
 
 ---
 
-## Arsitektur Pipeline
+## Apa Itu QuantForge?
 
-```mermaid
-flowchart LR
-    subgraph P15["Terimplementasi (Fase 1 s.d. 5 - 214 Tests PASS)"]
-        direction LR
-        MD["1. Market Data\n(Mock & CSV Lokal)"] --> MS["2. Market State\n(TradeAggregator &\nScaleAwareDecimal)"]
-        MS --> FE["3. Feature Engine\n(Past-Only Z-Score &\nPurging/Embargo)"]
-        MS --> PE["4. System 1: Pattern\n(Simbol U-D-N &\nKMP Matcher)"]
-        FE --> SE["5. System 2: Statistical\n(Local Logistic &\nRidge + Walk-Forward)"]
-        PE --> SE
-    end
+QuantForge adalah laboratorium riset lokal untuk menguji secara objektif apakah sebuah ide atau strategi trading pada data pasar kripto (`BTC/USDT`, `1m`) benar-benar memiliki keunggulan statistik (*statistical edge*) setelah biaya transaksi, dan apakah hasil tersebut dapat direproduksi tanpa kebocoran data masa depan (*look-ahead bias*).
 
-    subgraph P6["Direncanakan (Fase 6 - Kontrak v2.14 / Plan v3.2)"]
-        direction LR
-        SGE["6a. Signal Engine\n(Immutable Signal &\nManifest Hash)"] --> PEE["6b. Paper Execution\n(Latency, Slippage,\nMTM Equity, Metrics)"]
-    end
+**Yang dibangun di proyek ini:**
+- Pipa pengolahan data pasar historis/lokal yang tervalidasi dan deterministik.
+- Mesin deteksi pola harga cepat (**System 1**) dan model statistik/ML lokal (**System 2**) untuk menyaring kandidat trade.
+- Protokol evaluasi ketat (*preregistration*, *expanding walk-forward*, pembanding acak, uji stres biaya, dan segel data *hold-out*) agar strategi yang tidak punya keunggulan langsung terdeteksi sejak awal.
+- Rencana lanjutan (**Phase 6+**): mesin sinyal, simulasi *paper execution* deterministik, serta analisis konteks pasar untuk membantu membandingkan dan mengevaluasi strategi trading.
 
-    PERS["Storage: @quantforge/postgres\n(PostgreSQL + InMemory Adapter)"]
+**Yang BUKAN bagian dari proyek ini:**
+- Bukan bot *live trading*, bukan router order ke bursa, bukan pengelola dompet (*wallet*), dan tidak menyimpan API key bursa atau *private key*.
+- Bukan sistem "jaminan profit". Hasil riset yang negatif tetap dicatat apa adanya karena sama pentingnya dengan hasil positif.
 
-    MD --> PERS
-    SE -.-> SGE
-    PE -.-> SGE
-    MS -.-> PEE
+---
+
+## Prinsip Arsitektur
+
+1. **Local-First & Offline-Capable:** Seluruh komputasi, pelatihan model, evaluasi, dan pengujian berjalan di mesin lokal tanpa perlu internet.
+2. **ML Lokal Tanpa Vendor Lock-In:** System 1 dan System 2 ditulis murni di TypeScript lokal — nol ketergantungan pada API AI eksternal (OpenAI, Gemini, Claude, OpenRouter, dll.).
+3. **Data Eksternal Opsional:** Koneksi internet hanya opsional bila ingin mengunduh arsip data pasar publik baru; data mentah dan laporan riset disimpan di luar repositori.
+4. **Deterministik & Bebas Kebocoran:** Tidak ada `Date.now()` di jalur simulasi, seluruh normalisasi hanya melihat bar masa lalu (*past-only*), dan data latih selalu dipisahkan secara kronologis dari data uji dengan jeda *purge/embargo*.
+
+---
+
+## Alur Kerja Pipeline
+
+```text
+[1. Market Data]   Data CSV/historis lokal & adaptor tervalidasi (cek gap, timestamp, hash identitas)
+        │
+        ▼
+[2. Market State]  Agregasi transaksi menjadi candle, pengurutan kronologis, aritmetika desimal presisi
+        │
+        ├──────────────────────────────────────┐
+        ▼                                      ▼
+[3. Feature Engine]                    [4. System 1 — Pattern Engine]
+Fitur OHLCV & statistik bar            Mengubah pergerakan harga menjadi simbol
+dengan normalisasi Z-score             Naik/Turun/Netral (U-D-N) & mencocokkan
+khusus masa lalu (past-only)           pola secara eksak (algoritma KMP)
+        │                                      │
+        └──────────────────┬───────────────────┘
+                           ▼
+             [5. System 2 — Statistical Engine]
+             Model Logistic Regression & Ridge Regression lokal
+             melakukan validasi expanding walk-forward (out-of-sample)
+             dengan label berbasis biaya round-trip (~0,12%)
+                           │
+                           ▼  (Tahap Berikutnya — Phase 6)
+             [6. Signal Engine & Deterministic Paper Execution]
+             Pembuatan ResearchSignal immutable + simulasi posisi,
+             slippage, latency, fee, kurva ekuitas, & metrik kinerja
 ```
 
 ---
 
-## Formulasi Matematis Inti
+## Status Modul & Hasil Pengujian
 
-### A. Pipeline Riset & Model Lokal (Terimplementasi - Fase 1 s.d. 5)
+Seluruh pengujian otomatis dijalankan melalui Vitest (`npm test`) tanpa koneksi internet.
 
-**1. Invarian Kronologi Kejadian Pasar (`@quantforge/event-schema`):**
+| Fase | Ruang Lingkup | Status | Hasil Tes (`npm test`) |
+| :---: | :--- | :---: | :---: |
+| **1** | Skema event kanonis, validasi Zod, `MockMarketDataProvider`, pembaca historis lokal, adaptor PostgreSQL & InMemory | **Selesai** | `24 / 24` (7 berkas) |
+| **2** | `MarketStateStore`, `TradeAggregator`, `ScaleAwareDecimal`, `CircularBuffer`, deduplikasi, *snapshot/replay* | **Selesai** | `55 / 55` (11 berkas) |
+| **3** | Ekstraktor fitur OHLCV & trade, normalizer *past-only* Z-score, *purging/embargo*, serialisasi dataset | **Selesai** | `29 / 29` (7 berkas) |
+| **4 & 4.1** | System 1 (`PastOnlySymbolizer` U-D-N, `KMPMatcher`, `PatternLibrary`) + optimasi $O(N)$ bit-identik | **Selesai** | `65 / 65` (8 berkas) |
+| **5 & 5.1** | System 2 (`LogisticMetaModel`, `RidgeReturnModel`, biaya eksekusi `open[i+1] -> open[i+1+H]`, *expanding walk-forward*, `FoldManifest`, `ModelLineage`) | **Selesai** | `103 / 103` (17 berkas) |
+| **5.2a** | Adaptor intake CSV kline bursa (`MS`/`US`), laporan kualitas data bebas harga mentah, identitas SHA-256 dataset, segel `HoldoutSeal` | **Selesai** | `16 / 16` (2 berkas) |
+| **5.2b** | Preregistrasi `PREREG-001`, pemilih kuantil kausal, bootstrap blok 5-hari UTC, pembanding wajib, solver `fitFlat` zero-swap, runner 2-fase dengan checkpoint | **Selesai** | `22 / 22` (4 berkas) |
+| **6** | Signal Engine (`ResearchSignal`) & Deterministic Paper Execution Engine | **Berikutnya** | Belum di-merge ke `main` |
 
-$$t_{\text{event}} \le t_{\text{receive}} \le t_{\text{process}}$$
-
-**2. Log-Return & Volatilitas Masa Lalu Murni (`@quantforge/feature-engine`, `@quantforge/pattern-engine`, default $K = 20$):**
-
-$$r_t = \ln\!\left(\frac{P_{\text{close}}[t]}{P_{\text{close}}[t-1]}\right), \qquad \sigma^{\text{past}}_{t,K} = \sqrt{\frac{1}{K-1}\sum_{s=t-K}^{t-1}(r_s - \bar{r})^2}$$
-
-Perhitungan $\sigma^{\text{past}}_{t,K}$ hanya mengakses observasi $s \le t - 1$ (bar $t$ dikecualikan) untuk mencegah *look-ahead bias*.
-
-**3. System 1 - Simbolisasi Terner U-D-N (`PastOnlySymbolizer`, $\tau_t = k \cdot \sigma^{\text{past}}_{t,K}$, default $k = 0.5$):**
-
-$$S_t = \begin{cases} \text{U} & \text{jika } r_t > +\tau_t \\ \text{D} & \text{jika } r_t < -\tau_t \\ \text{N} & \text{jika } |r_t| \le \tau_t \end{cases}$$
-
-Barisan simbol dicocokkan secara eksak dan deterministik dengan Knuth-Morris-Pratt (`KMPMatcher`). Token `null` (*warmup* / input tidak valid) memutus kontinuitas pencocokan.
-
-**4. System 2 - Target Terarah, Meta-Label & Model Lokal (`@quantforge/statistical-engine`):**
-
-Untuk kandidat arah $d \in \{+1\ (\text{LONG}),\, -1\ (\text{SHORT})\}$ pada horizon $H \in \{1, 5, 15, 60\}$ *candle*:
-
-$$R_{\text{gross}}(t, H) = d \cdot \ln\!\left(\frac{P_{\text{close}}[t+H]}{P_{\text{close}}[t]}\right), \qquad R_{\text{net}}(t, H) = R_{\text{gross}}(t, H) - C_{\text{friction}}, \qquad M_t = \mathbb{I}\!\left(R_{\text{net}}(t, H) > 0\right)$$
-
-- **Logistic Meta-Model (`LogisticMetaModel`, L2-regularized):**
-
-$$\hat{p}_{\text{meta}} = \sigma(\mathbf{w}^\top \mathbf{x} + b) = \frac{1}{1 + e^{-(\mathbf{w}^\top \mathbf{x} + b)}} \in [0, 1]$$
-
-- **Ridge Return Model (`RidgeReturnModel`, L2-regularized pada bobot):**
-
-$$\min_{\mathbf{w},\, b} \sum_{n=1}^{N} \left(y_n - \mathbf{w}^\top \mathbf{x}_n - b\right)^2 + \lambda \|\mathbf{w}\|_2^2, \qquad \hat{y} = \mathbf{w}^\top \mathbf{x} + b$$
-
-Identitas artefak model (`model_id`) dihitung dengan `SHA-256` deterministik atas tipe, versi, identitas dataset, versi fitur, arah, horizon, hiperparameter, *seed*, dan jumlah sampel latih (mengecualikan `created_at_us`).
+- **Total Terverifikasi:** `npx tsc -b` = **0 error** | `npm test` = **56/56 berkas, 314/314 tes lulus** (0 gagal, 0 dilewati).
+- **Verifikasi Baseline Terlindungi:** `node tools/baseline/verify-against-tag.mjs --tag phase5.2b-v2-accepted` = **PASS** (17 direktori & 2 berkas terlindungi, 0 pengecualian).
 
 ---
 
-### B. Kontrak Sinyal & Eksekusi Kertas (Direncanakan - Fase 6 v2.14, P6-R1 s.d. P6-R68)
+## Hasil Nyata Studi Pertama (`PREREG-001` v1.1 — Data Riil DEV)
 
-> Seluruh formula pada subbagian B adalah **spesifikasi kontrak terkunci Fase 6** dan belum diimplementasikan sebagai kode sumber.
+Studi empiris pertama yang dikunci sebelum dijalankan ([PREREG-001.md](research/preregistration/PREREG-001.md)) menguji kombinasi **System 1 (pola U-D-N) + System 2 (Logistic & Ridge lokal, 21 fitur)** pada data riil `BTC/USDT` 1-menit dari arsip publik Binance Vision.
 
-**1. Kronologi Eksekusi Tanpa Look-Ahead & Horizon Candle:**
+### Dataset & Integritas
+- **Rentang Analisis DEV:** `2024-11-01` s.d. `2026-07-31` eksklusif — **`917.280` bar analisis** (`1.440` bar tanggal `2026-07-31` ditahan sebagai embargo).
+- **Kualitas Data:** `0` gap waktu, `0` bar volume nol, `0` lonjakan return >5%/menit, `0` anomali `close_time`.
+- **Hold-out (`2026-08` s.d. `2026-10`):** Tetap **tersegel (`LOCKED`)** di [holdout_lock.json](research/preregistration/holdout_lock.json) dan tidak pernah dibuka.
+- **Redaksi Harga:** Laporan riset tidak memuat level harga mentah aset (`open/high/low/close`); seluruh hasil dilaporkan dalam persen (%).
 
-$$t_{\text{decision}} \le t_{\text{sim-exec}} \le t_{\text{fill}} = t_{\text{open}}[j], \qquad j = \min\left\lbrace\, k > i \;\middle|\; t_{\text{open}}[k] \ge t_{\text{sim-exec}} \,\right\rbrace, \qquad j_{\text{exit}} = j + H$$
+### Pemeriksaan Kesehatan Pipeline (7/7 Lulus Sebelum Membaca Edge)
+- Identitas SHA-256 dataset cocok 100% dengan preregistrasi.
+- **Zero-leakage tingkat model:** mutasi harga masa depan 10× menghasilkan bobot model & `1.468` prediksi pra-mutasi yang identik bit-per-bit.
+- **Determinisme:** dua run penuh menghasilkan hash manifest & hash prediksi SHA-256 yang sama persis.
+- **Label-shuffle null (blok 61 bar):** lulus (`Rbar_null = -0,1193%`, tidak memicu sinyal palsu).
+- **Sensitivitas deteksi (MDE):** sistem mampu mendeteksi sinyal buatan sekecil **`+0,02%` (+2 bps)** dengan daya **90%** (`18/20` seed), dan **100%** untuk `+0,05%` s.d. `+0,40%` (refit model `+0,40%` mencapai ROC-AUC **`91,77%`**).
 
-**2. Decision-Locked Slippage, Sizing Notional Tetap & Konservasi PnL ($V_{\text{target}} = 10{,}000$ USDT):**
+### Hasil Konfirmatori (`H = 15 Menit`, Biaya Round-Trip `~0,12%`, 36 Fold OOS)
 
-$$C_{\text{slippage}} = \frac{\text{spread-bps}}{20{,}000} + \alpha \cdot \sigma_i \quad (0 \le C_{\text{slippage}} < 1), \qquad Q = \frac{V_{\text{target}}}{P_{\text{fill,entry}}}$$
+| Metrik | Hasil Nyata DEV | Keterangan |
+| :--- | :---: | :--- |
+| **Putusan Gerbang DEV (Bagian 8)** | **`DEV-NOT-PROCEED`** | Lulus `2/8` kriteria (jumlah trade & kesehatan pipeline); gagal `6/8` kriteria edge |
+| **Rata-rata Net Return (`Rbar_sel`)** | **`-0,1198%`** | CI 95% blok 5-hari UTC: `[-0,1307%, -0,1087%]` (praktis sama dengan biaya ~0,12%) |
+| **Tingkat Menang Setelah Biaya** | **`31,07%`** | CI 95%: `[29,17%, 33,03%]` (base rate OOS tanpa seleksi: `21,96%`) |
+| **Jumlah Trade Terpilih** | **`3.891`** | LONG `1.975`, SHORT `1.916`; konflik ABSTAIN dua arah: `7.826` match |
+| **Konsistensi Lintas Fold** | **`0 / 36` (`0,00%`)** | Tidak ada fold out-of-sample dengan rata-rata net return positif |
+| **Vs. Seleksi Acak (100 seed)** | `+0,0005 pp` | Net return pembanding `-0,1203%` — tidak berbeda dari acak |
+| **Vs. Arah Acak (100 seed)** | `-0,0002 pp` | Net return pembanding `-0,1196%`, tingkat menang `29,92%` — nol keunggulan arah |
+| **Vs. Baseline OHLCV-only (10 fitur)** | `-0,0077 pp` | Net return OHLCV-only `-0,1121%` |
+| **Stres Biaya (`0,5×` s.d. `2,0×`)** | `-0,0598%` s.d. `-0,2398%` | Tetap negatif bahkan ketika biaya dipotong setengahnya |
+| **Horizon Eksploratori (`H = 1, 5, 60`)** | `-0,1224%`, `-0,1195%`, `-0,1334%` | Seluruh horizon lain juga `0%` fold positif |
 
-$$\text{PnL}_{\text{net}} = \text{PnL}_{\text{gross}} - \text{Fee}_{\text{entry}} - \text{Fee}_{\text{exit}}, \qquad \left|\text{PnL}_{\text{net}} - (\text{PnL}_{\text{gross}} - \text{Fee}_{\text{total}})\right| \le 10^{-12}$$
-
-**3. Ekuitas Agregat MTM, Gap-Protected Return & Metrik Kinerja:**
-
-$$E_t = E_0 + \sum_{\text{closed}} \text{PnL}_{\text{net}} - \sum_{\text{open}} \text{Fee}_{\text{entry}} + \sum_{\text{open}} U_t^{\text{gross}}, \qquad R_{\text{cum}} = \frac{E_T - E_0}{E_0}$$
-
-$$R_t = \frac{E_t - E_{t-1}}{E_{t-1}} \quad \text{hanya jika } \left(t_{\text{curr}} - t_{\text{prev}} = \Delta t_{\text{interval}}\right) \land \left(E_{t-1} > 0\right)$$
-
-$$\text{Sharpe}_{\text{ann}} = \frac{\bar{R}_{\text{valid}}}{\sigma_R}\sqrt{K}, \qquad \text{Sortino}_{\text{ann}} = \frac{\bar{R}_{\text{valid}}}{\sigma_{\text{down}}}\sqrt{K}, \qquad \text{PF} = \frac{\sum_{\text{closed}} \max(\text{PnL}_{\text{net}}, 0)}{\left|\sum_{\text{closed}} \min(\text{PnL}_{\text{net}}, 0)\right|}$$
-
-$$\text{peak}_t = \max(E_0, E_1, \ldots, E_t), \qquad \text{MDD} = \max_{t} \frac{\text{peak}_t - E_t}{\text{peak}_t}$$
-
-Dengan $\sigma_R$ menggunakan simpangan baku sampel ($N-1$), $\text{MAR} = 0.0$ untuk Sortino, dan faktor tahunan $K$ diturunkan dari interval serta kalender pasar (asumsi kripto 24/7/365 `1m`: $K = 525{,}600$).
-
----
-
-## Status Fase & Pengujian Terverifikasi
-
-| Fase | Paket / Layanan | Cakupan Utama | Status | Pengujian (`npm test`) |
-| :---: | :--- | :--- | :--- | :---: |
-| [x] **1** | `packages/*`, `services/market-data`, `infra/postgres` | Skema kanonis, validasi Zod, `MockMarketDataProvider`, `HistoricalFileMarketDataProvider`, adaptor PostgreSQL & InMemory | **Terimplementasi** | `24 / 24` (7 berkas) |
-| [x] **2** | `services/market-state` | `TradeAggregator`, `ScaleAwareDecimal`, `CircularBuffer`, deduplikasi, `MarketStateStore`, *snapshot/replay* | **Terimplementasi** | `55 / 55` (11 berkas) |
-| [x] **3** | `services/feature-engine` | Ekstraktor OHLCV & transaksi, `PastOnlyZScoreNormalizer`, `TargetLabelBuilder`, `PurgingEmbargoSplitter`, `DatasetSerializer` | **Terimplementasi** | `29 / 29` (7 berkas) |
-| [x] **4** | `services/pattern-engine` | System 1: `PastOnlySymbolizer` (U-D-N), `KMPMatcher`, `PatternLibrary`, audit batas & *zero-leakage* | **Terimplementasi** | `58 / 58` (5 berkas) |
-| [x] **5 / 5.1** | `services/statistical-engine` | System 2: `LogisticMetaModel`, `RidgeReturnModel`, `ResearchCostModel` (round-trip default 12 bps), `MetaLabelBuilder` (`open[i+1] -> open[i+1+H]`), `ExpandingWalkForward` (out-of-fold), `FoldManifest`, `ModelEvaluator`, `ModelLineage` | **Terimplementasi** | `103 / 103` (17 berkas) |
-| [ ] **6** | `services/signal-engine`, `services/paper-execution` | `ResearchSignal` *immutable*, `PaperExecutionEngine`, metrik kinerja, uji *air-gap offline* (`P6-R68`) | **Direncanakan** | Belum dimulai |
-
-**Verifikasi Independen Aktual:** `npm run typecheck` = **0 galat TypeScript** | `npm test` (Vitest `v2.1.9`) = **47/47 berkas, 269/269 pengujian lulus**.
+### Temuan Utama dari Studi Ini
+Model Logistic saat ini ternyata bekerja sebagai **pendeteksi volatilitas**, bukan **pendeteksi arah harga**:
+- Pada tabel kalibrasi 10 desil, tingkat menang aktual naik mulus dari **`17,11%` (Desil 1)** ke **`31,21%` (Desil 10)**, tetapi **rata-rata net return datar di `-0,12%` pada seluruh desil**.
+- Saat volatilitas tinggi, peluang pergerakan melampaui biaya `0,12%` meningkat untuk LONG **dan** SHORT sekaligus — itulah sebabnya `7.826` match memicu konflik ABSTAIN dua arah, dan pada trade tersisa pembanding **Arah Acak** sudah menghasilkan angka yang sama persis (`-0,1196%`).
+- Secara ilmiah, hasil ini sangat bernilai: membuktikan bahwa pipa riset QuantForge **jujur dan berfungsi dengan benar** dalam menyaring ide yang belum punya keunggulan arah, sekaligus menjaga data *hold-out* tetap murni untuk penelitian berikutnya.
 
 ---
 
-## Stack Teknologi & Struktur Repository
-
-| Lapisan | Implementasi Terverifikasi |
-| :--- | :--- |
-| Bahasa & Runtime | TypeScript `^5.7.2` (`strict`, `ES2022`, `NodeNext`, composite `tsc -b`) di atas Node.js ESM (`>= 20.x`, terverifikasi `v25.1.0`) |
-| Validasi & Uji | Zod `^3.24.1` (`@quantforge/config`, `@quantforge/event-schema`), Vitest `^2.1.8` (`v2.1.9`) |
-| Penyimpanan | PostgreSQL (`pg ^8.13.1`, migrasi `001_initial_market_data.sql`) + `InMemoryStorageAdapter` untuk operasi lokal tanpa DB |
-| ML & Statistik | Implementasi matematis lokal murni TypeScript (`@quantforge/statistical-engine`); nol pustaka Python/PyTorch/API AI eksternal |
-
-*Catatan transparansi: `docs/ENGINEERING_SPEC.md` mencantumkan komponen konseptual masa depan (Python, Fastify, Redis, Docker, risk-engine, dashboard) yang belum diimplementasikan. Skrip `npm run lint` tercantum di `package.json`, namun `eslint` belum terpasang di `devDependencies`.*
+## Struktur Repositori
 
 ```text
 QuantForge/
-|-- packages/          # config, domain, event-schema, logging
-|-- services/          # market-data, market-state, feature-engine, pattern-engine, statistical-engine
-|-- infra/postgres/    # 001_initial_market_data.sql, PostgresStorageAdapter, InMemoryStorageAdapter
-|-- tests/             # phase1 (7), phase2 (11), phase3 (7), phase4 (5), phase5 (9) -> 214 tests
-|-- docs/              # RESEARCH_SPEC.md, ENGINEERING_SPEC.md, keputusan riset & audit
-|-- .agents/skills/    # quantforge-master-spec (SKILL.md & references/master_spec.md)
-|-- AGENTS.md          # Konstitusi rekayasa permanen & batas keamanan
-`-- package.json       # npm workspaces, build/typecheck/clean/test scripts
+├── packages/                 # config, domain, event-schema, logging
+├── services/                 # market-data, market-state, feature-engine,
+│                             # pattern-engine (System 1), statistical-engine (System 2)
+├── infra/postgres/           # Skema migrasi PostgreSQL & InMemoryStorageAdapter
+├── research/preregistration/ # PREREG-001.md (locked) & holdout_lock.json (LOCKED)
+├── tools/
+│   ├── baseline/             # Verifier integritas baseline berbasis tag git
+│   └── research/             # CLI intake data & runner studi PREREG-001 (2-fase + checkpoint)
+├── tests/                    # 53 berkas tes Phase 1–5.2b (+ 3 berkas di tools/research/)
+├── docs/                     # RESEARCH_SPEC.md, ENGINEERING_SPEC.md, & catatan keputusan
+└── AGENTS.md                 # Aturan rekayasa & invarian keamanan proyek
 ```
+
+**Stack utama:** TypeScript `^5.7.2` (`strict`, ESM `NodeNext`), Node.js `>= 20`, Zod `^3.24.1`, Vitest `^2.1.8`, PostgreSQL (`pg`, opsional — tes berjalan dengan `InMemoryStorageAdapter`).
 
 ---
 
-## Quick Start (Lokal & Offline)
+## Cara Menjalankan (Lokal & Offline)
 
-Prasyarat: **Node.js `>= 20.x`** dan **npm** (PostgreSQL opsional; pengujian memakai `InMemoryStorageAdapter` otomatis).
+Prasyarat: **Node.js `>= 20`** dan **npm**.
 
 ```bash
 git clone https://github.com/RyukaAngga/quantforge.git
 cd quantforge
 npm install
-cp .env.example .env      # Opsional, nol kredensial/rahasia (PowerShell: Copy-Item .env.example .env)
-npm run build             # Kompilasi komposit TypeScript Fase 1-5
-npm run typecheck         # Verifikasi tipe (0 error)
-npm test                  # Menjalankan seluruh 214 pengujian regresi Fase 1-5
+npm run build
+npm test
 ```
 
-Seluruh modul Fase 1-5 dapat dijalankan tanpa internet menggunakan `MockMarketDataProvider` (*seed* deterministik) atau `HistoricalFileMarketDataProvider` (berkas CSV lokal). Modul Fase 6 (`@quantforge/signal-engine`, `@quantforge/paper-execution`, dan uji penerimaan *offline* terisolasi `offline-acceptance.test.ts`) masih berstatus direncanakan.
+### Verifikasi Integritas Baseline
+```bash
+node tools/baseline/verify-against-tag.mjs --tag phase5.2b-v2-accepted
+```
+
+### Menjalankan Intake & Studi Riset pada Data CSV Lokal (Eksternal di Luar Repo)
+```bash
+# 1. Audit kualitas & identitas SHA-256 data DEV (bebas harga mentah)
+node tools/research/dataset-intake.mjs --dir <folder-dev-csv> --out <folder-laporan-eksternal>
+
+# 2. Jalankan studi PREREG-001 dalam 2 fase hemat RAM (cache biner + checkpoint per tahap)
+node --max-old-space-size=2560 --expose-gc tools/research/run-prereg-001.mjs --dir <folder-dev-csv> --out <folder-laporan-eksternal> --prepare-only
+node --max-old-space-size=1536 --expose-gc tools/research/run-prereg-001.mjs --dir <folder-dev-csv> --out <folder-laporan-eksternal> --from-cache --workers 2
+```
 
 ---
 
-## Batasan Sistem, Keamanan & Lisensi
+## Batasan Keamanan & Lisensi
 
-- **Nol Eksekusi Uang Nyata:** Tidak ada *live trading*, API eksekusi bursa, manajemen dompet, maupun penyimpanan *private key*.
-- **Nol Jaminan Profitabilitas:** Hasil *backtest*, *replay*, dan simulasi *paper execution* adalah bukti eksperimental, bukan jaminan kinerja finansial nyata.
-- **Kepatuhan Data:** Penggunaan data pasar publik dari penyedia eksternal (opsional) tunduk pada lisensi masing-masing penyedia.
-- **Status Lisensi:** Belum terdapat berkas `LICENSE` pada repository (`"private": true` pada `package.json`). Distribusi *open-source* belum ditetapkan secara eksplisit.
+- **Simulasi & Riset Saja:** Tidak mendukung eksekusi uang nyata, koneksi akun bursa, maupun penyimpanan kunci privat.
+- **Tidak Ada Jaminan Kinerja:** Hasil riset historis dan simulasi *paper execution* bukan jaminan hasil di pasar nyata.
+- **Status Lisensi:** Repositori bertanda `"private": true` pada `package.json` dan belum menetapkan berkas `LICENSE` publik.
