@@ -130,7 +130,7 @@ export class TimestampOverflowError extends Error {
 
 /**
  * Validates that a microsecond timestamp or duration is a non-negative finite safe integer (P6-R51).
- * Throws TimestampOverflowError otherwise.
+ * Normalizes -0 to +0 at the input boundary (F-07). Throws TimestampOverflowError otherwise.
  */
 export function assertSafeTimestamp(value: number, label: string): number {
   if (
@@ -143,7 +143,24 @@ export function assertSafeTimestamp(value: number, label: string): number {
       `Invalid safe integer timestamp/duration for ${label}: ${String(value)}`,
     );
   }
-  return value;
+  return Object.is(value, -0) ? 0 : value;
+}
+
+/**
+ * Validates that a 0-based candle index is a non-negative safe integer (F-02).
+ * Normalizes -0 to +0 at the input boundary (F-07). Throws explicit error otherwise.
+ */
+export function assertSafeCandleIndex(value: number, label: string): number {
+  if (
+    typeof value !== 'number' ||
+    !Number.isSafeInteger(value) ||
+    value < 0
+  ) {
+    throw new Error(
+      `INVALID_CANDLE_INDEX: ${label} must be a non-negative safe integer (received: ${String(value)})`,
+    );
+  }
+  return Object.is(value, -0) ? 0 : value;
 }
 
 /**

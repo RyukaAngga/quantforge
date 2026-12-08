@@ -16,6 +16,7 @@ import type {
   MetaLabelCandidate,
   LogisticPrediction,
   RidgePrediction,
+  FoldValidityResult,
 } from '@quantforge/statistical-engine';
 
 export type SignalDirection = 'LONG_HYPOTHESIS' | 'SHORT_HYPOTHESIS';
@@ -33,7 +34,8 @@ export type SignalRejectionReason =
   | 'INVALID_DATASET_LINEAGE'
   | 'FEATURE_CANDLE_MISALIGNMENT'
   | 'MISSING_MODEL_ARTIFACT'
-  | 'MISSING_PREDICTION';
+  | 'MISSING_PREDICTION'
+  | 'INVALID_MODEL_FOLD_VALIDITY';
 
 /**
  * Shared signal threshold fields validated authoritatively in SignalEngineConfig
@@ -117,8 +119,14 @@ export interface ResearchSignal {
   readonly feature_snapshot_candle_index: number;
   readonly feature_snapshot_timestamp_us: number;
 
-  /** Reference price at decision time: P_close[decision_candle_index] (P6-R20) */
-  readonly reference_price: number;
+  /**
+   * Reference price at decision time (P6-R20, P6-R60, P6-R69):
+   * reference_price = P_close[decision_candle_index]
+   * Finite values (> 0 or <= 0, with -0 -> 0) preserved verbatim; non-finite numeric inputs
+   * (NaN, ±Infinity) stored as null with status = 'REJECTED', rejection_reason = 'INVALID_REFERENCE_PRICE'.
+   * Guaranteed finite > 0 for every ELIGIBLE signal.
+   */
+  readonly reference_price: number | null;
 
   readonly p_meta: number | null;
   readonly predicted_return: number | null;
@@ -148,4 +156,43 @@ export interface SignalBuildInput {
   readonly ridge_prediction: RidgePrediction | null;
   readonly logistic_model_id: string | null;
   readonly ridge_model_id: string | null;
+}
+
+/**
+ * Diagnostic classification of an individual model output (F-04).
+ * Exposed via buildWithDiagnostics() without altering the §5 ResearchSignal public schema.
+ */
+export type ModelOutputDiagnosticStatus =
+  | 'VALID'
+  | 'MISSING'
+  | 'OUT_OF_RANGE'
+  | 'NON_FINITE_NAN'
+  | 'NON_FINITE_POS_INF'
+  | 'NON_FINITE_NEG_INF';
+
+export type ReferencePriceDiagnosticStatus =
+  | 'VALID'
+  | 'NON_POSITIVE'
+  | 'NON_FINITE_NAN'
+  | 'NON_FINITE_POS_INF'
+  | 'NON_FINITE_NEG_INF';
+
+export type DiagnosticModelSource = 'LOGISTIC' | 'RIDGE';
+
+/**
+ * Deeply immutable build diagnostics companion artifact (F-04).
+ * Enables tracing non-finite or missing model outputs to the exact responsible model
+ * without mutating ResearchSignal or breaking P6-R18 canonical serialization.
+ */
+export interface SignalBuildDiagnostics {
+  readonly reference_price_status: ReferencePriceDiagnosticStatus;
+  readonly logistic_output_status: ModelOutputDiagnosticStatus;
+  readonly ridge_output_status: ModelOutputDiagnosticStatus;
+  readonly responsible_models: readonly DiagnosticModelSource[];
+  readonly fold_validity?: Readonly<FoldValidityResult>;
+}
+
+export interface SignalBuildWithDiagnosticsResult {
+  readonly signal: Readonly<ResearchSignal>;
+  readonly diagnostics: Readonly<SignalBuildDiagnostics>;
 }
