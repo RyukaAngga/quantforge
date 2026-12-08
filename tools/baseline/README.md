@@ -8,14 +8,14 @@ Use the zero-dependency Git-tag-based verifier tracked in this repository:
 node tools/baseline/verify-against-tag.mjs [--tag <tag-name>]
 ```
 
-- **Default tag:** `phase5.2b-v2-accepted` (pinned to commit `d11c205330a022f02749613399218af506b1f292`; prior `phase5.2b-accepted` pinned to `2c1d90b56e51b68385d00c1ae6debb461cd19d53`, `phase5.2a-accepted` pinned to `5406fe17eb1c9ebbb172946cca3494766c1600c7`, `phase4.1-accepted` pinned to `be43d9d6849bec40aaedb6c18340882d5b2999da`, `phase5.1-accepted` pinned to `69adcaf6cb2c3e543d64b76bd855343d79ad7b0b`).
+- **Default tag:** `phase6-accepted` (pinned to commit `255492763c92ad4a3fa7358d28d3547bf9cd1dee`; prior `phase5.2b-v2-accepted` pinned to `d11c205330a022f02749613399218af506b1f292`, `phase5.2b-accepted` pinned to `2c1d90b56e51b68385d00c1ae6debb461cd19d53`, `phase5.2a-accepted` pinned to `5406fe17eb1c9ebbb172946cca3494766c1600c7`, `phase4.1-accepted` pinned to `be43d9d6849bec40aaedb6c18340882d5b2999da`, `phase5.1-accepted` pinned to `69adcaf6cb2c3e543d64b76bd855343d79ad7b0b`).
 - **What it checks:**
   1. Target Git tag exists and resolves to a commit.
-  2. For pinned baseline tags (`phase5.2b-v2-accepted`, `phase5.2b-accepted`, `phase5.2a-accepted`, `phase4.1-accepted`, `phase5.1-accepted`, `baseline-m1-phase5.0`), the resolved commit matches the embedded SHA-1 (detects moved/re-pointed tags such as `git tag -f`).
+  2. For pinned baseline tags (`phase6-accepted`, `phase5.2b-v2-accepted`, `phase5.2b-accepted`, `phase5.2a-accepted`, `phase4.1-accepted`, `phase5.1-accepted`, `baseline-m1-phase5.0`), the resolved commit matches the embedded SHA-1 (detects moved/re-pointed tags such as `git tag -f`).
   3. `git diff --name-status --no-renames <tag-commit> -- <protected roots & files>` is empty.
   4. `git ls-files --others --exclude-standard -- <protected roots & files>` is empty (no untracked files inside protected roots).
 - **Line-ending resilience:** Combined with root `.gitattributes` (`* text=auto eol=lf`), verification compares normalized Git tree content across Windows, Linux, and macOS without false positives from `core.autocrlf`.
-- **Protected roots (17):** `packages`, `infra`, `services/market-data`, `services/market-state`, `services/feature-engine`, `services/pattern-engine`, `services/statistical-engine`, `tests/phase1`, `tests/phase2`, `tests/phase3`, `tests/phase4`, `tests/phase4_1`, `tests/phase5`, `tests/phase5_2a`, `tests/phase5_2b`, `docs`, `.agents` (plus `AGENTS.md`, `package-lock.json`).
+- **Protected roots (20):** `packages`, `infra`, `services/market-data`, `services/market-state`, `services/feature-engine`, `services/pattern-engine`, `services/statistical-engine`, `services/signal-engine`, `services/paper-execution`, `tests/phase1`, `tests/phase2`, `tests/phase3`, `tests/phase4`, `tests/phase4_1`, `tests/phase5`, `tests/phase5_2a`, `tests/phase5_2b`, `tests/phase6`, `docs`, `.agents` (plus `AGENTS.md`, `package-lock.json`).
 - **Scope note:** `tools/` is intentionally **outside** the protected baseline roots.
 
 ## Deprecated Legacy Verifier & SHA-256 Manifests

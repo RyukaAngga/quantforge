@@ -6,11 +6,11 @@
 *100% Lokal · Offline-Capable · Bebas Kebocoran Data · Nol API AI Pihak Ketiga*
 
 [![TypeScript 5.7](https://img.shields.io/badge/TypeScript-5.7_Strict-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![Tests](https://img.shields.io/badge/Automated_Tests-314%2F314_PASS-2EA043?style=for-the-badge&logo=vitest&logoColor=white)](#perjalanan-rekayasa-phase-1--52b)
-[![Baseline](https://img.shields.io/badge/Verified_Baseline-phase5.2b--v2--accepted-1F6FEB?style=for-the-badge&logo=git&logoColor=white)](#verifikasi-integritas--arsitektur)
+[![Tests](https://img.shields.io/badge/Automated_Tests-394%2F394_PASS-2EA043?style=for-the-badge&logo=vitest&logoColor=white)](#perjalanan-rekayasa-phase-1--6)
+[![Baseline](https://img.shields.io/badge/Verified_Baseline-phase6--accepted-1F6FEB?style=for-the-badge&logo=git&logoColor=white)](#verifikasi-integritas--arsitektur)
 [![Holdout](https://img.shields.io/badge/Holdout_Seal-LOCKED-D29922?style=for-the-badge&logo=lock&logoColor=white)](#studi-nyata-pertama-prereg-001)
 
-[Gambaran Umum](#gambaran-umum) · [Arsitektur Alur](#arsitektur-alur-sistem) · [Perjalanan Phase 1–5](#perjalanan-rekayasa-phase-1--52b) · [Rumus Inti](#rumus-inti-sistem) · [Hasil Nyata PREREG-001](#studi-nyata-pertama-prereg-001) · [Arah Berikutnya](#arah-pengembangan-phase-6--7)
+[Gambaran Umum](#gambaran-umum) · [Arsitektur Alur](#arsitektur-alur-sistem) · [Perjalanan Phase 1–6](#perjalanan-rekayasa-phase-1--6) · [Rumus Inti](#rumus-inti-sistem) · [Hasil Nyata PREREG-001](#studi-nyata-pertama-prereg-001) · [Arah Berikutnya](#arah-pengembangan-phase-65--7)
 
 </div>
 
@@ -32,24 +32,23 @@ Seluruh mesin berjalan **100% lokal di mesin sendiri** tanpa ketergantungan pada
 
 ```mermaid
 flowchart LR
-    subgraph DONE["Fondasi Terbangun & Terverifikasi (Phase 1 - 5.2b | 314/314 Tes)"]
+    subgraph DONE["Core QuantForge Selesai & Terverifikasi (Phase 1 - 6 | 394/394 Tes | Air-Gap Offline PASS)"]
         direction LR
         P1["Phase 1\nMarket Data\nSchema, Zod, CSV"] --> P2["Phase 2\nMarket State\nDecimal, Replay"]
         P2 --> P3["Phase 3\nFeature Engine\nPast-Only Z-Score"]
         P2 --> P4["Phase 4 & 4.1\nSystem 1: Pattern\nU-D-N + KMP O(N)"]
         P3 --> P5["Phase 5 & 5.1\nSystem 2: Statistical\nLogistic & Ridge OOS"]
         P4 --> P5
-        P5 --> P52["Phase 5.2a & 5.2b\nReal-Data Audit\nPREREG-001 & Holdout Seal"]
+        P5 --> P6A["Phase 6a\nSignal Engine\nOOS Fold Guard"]
+        P6A --> P6B["Phase 6b\nPaper Execution\nSlippage, Fee, MTM"]
+        P2 --> P6B
     end
 
-    subgraph NEXT["Tahap Berikutnya"]
+    subgraph NEXT["Tahap Lanjutan (Phase 6.5 - 7)"]
         direction LR
-        P6A["Phase 6a\nSignal Engine\nImmutable Signal"] --> P6B["Phase 6b\nPaper Execution\nSlippage, Fee, MTM"]
-        P65["Phase 6.5 - 7\nStrategi Teknikal Klasik\nSMA, BB, RSI, StochRSI, DMI\n+ Konteks Pasar"] -.-> P6A
+        P65["Phase 6.5\nStrategi Teknikal Klasik\nSMA, BB, BB Width,\nRSI, StochRSI, DMI"] -.-> P6A
+        P7["Phase 7\nMarket Context\n& Perbandingan Strategi"] -.-> P65
     end
-
-    P5 -.-> P6A
-    P2 -.-> P6B
 
     style DONE fill:#0d1117,stroke:#2ea043,stroke-width:2px,color:#e6edf3
     style NEXT fill:#0d1117,stroke:#58a6ff,stroke-width:2px,stroke-dasharray: 5 5,color:#e6edf3
@@ -57,7 +56,7 @@ flowchart LR
 
 ---
 
-## Perjalanan Rekayasa (Phase 1 – 5.2b)
+## Perjalanan Rekayasa (Phase 1 – 6)
 
 Setiap fase di QuantForge dibangun secara bertahap, diuji terhadap skenario *adversarial* dan kebocoran data, lalu dikunci dengan tag Git yang diverifikasi secara otomatis.
 
@@ -70,9 +69,10 @@ Setiap fase di QuantForge dibangun secara bertahap, diuji terhadap skenario *adv
 | **Phase 5 & 5.1** · *System 2* | ML lokal & validasi OOS ketat | Logistic Regression (L2, backtracking line search) & Ridge Regression (Cholesky direct solve) murni TypeScript; *one-way expanding walk-forward*, label eksekusi `open[i+1] → open[i+1+H]`, biaya ~0,12%, `FoldManifest`, & `ModelLineage` SHA-256 | `103 / 103` |
 | **Phase 5.2a** · *Real-Data Intake* | Audit data riil & segel hold-out | Adaptor CSV Binance (`MS`/`US`), laporan kualitas bebas harga mentah pada `918.720` bar (0 gap, 0 anomali), identitas SHA-256 dataset, & `HoldoutSeal` | `16 / 16` |
 | **Phase 5.2b** · *Studi `PREREG-001`* | Uji hipotesis nyata & optimasi RAM | Preregistrasi terkunci, pemilih kuantil kausal, bootstrap blok 5-hari UTC, solver zero-swap `fitFlat` (RSS turun 4–8× pada RAM 4 GB), & runner 2-fase ber-checkpoint | `22 / 22` |
+| **Phase 6** · *Signal & Paper Execution* | Sinyal OOS & simulasi eksekusi kertas | `ResearchSignalBuilder` + `FoldModelValidityVerifier` OOS, `PaperExecutionEngine` (latency, decision-locked slippage, fee, konservasi PnL, MTM equity, Sharpe/Sortino/MDD), `boundary-audit`, & uji air-gap offline (`P6-R68`) | `80 / 80` |
 
 <details>
-<summary><b>Klik untuk melihat rincian teknis & bukti determinisme tiap fase (56 berkas, 314 tes)</b></summary>
+<summary><b>Klik untuk melihat rincian teknis & bukti determinisme tiap fase (63 berkas, 394 tes)</b></summary>
 
 - **Phase 1 (`tests/phase1` · 7 berkas):** Memastikan setiap event pasar mematuhi urutan waktu $t_{\text{event}} \le t_{\text{receive}} \le t_{\text{process}}$, aman untuk logging, idempoten di storage, dan mampu memproses 100.000 event sintetis tanpa kebocoran memori.
 - **Phase 2 (`tests/phase2` · 11 berkas):** Menangani urutan event tidak rapi, duplikasi, volume akumulatif, dan pemulihan *snapshot* dengan hasil *replay* identik 100%.
@@ -80,6 +80,7 @@ Setiap fase di QuantForge dibangun secara bertahap, diuji terhadap skenario *adv
 - **Phase 4 & 4.1 (`tests/phase4`, `tests/phase4_1` · 8 berkas):** Membandingkan implementasi $O(N)$ cepat melawan *frozen oracle* di 8 seed hingga 20.000 bar (termasuk `NaN`, `±Infinity`, dan gap) dengan kecocokan SHA-256 dan `Object.is` 100%.
 - **Phase 5 & 5.1 (`tests/phase5` · 17 berkas):** Mencakup audit kebocoran model, cakupan partisi prediksi (*disjoint & exhaustive*), kontrol negatif (*random walk* & *block label-shuffle*), dan kontrol positif (*planted causal signal*).
 - **Phase 5.2a & 5.2b (`tests/phase5_2a`, `tests/phase5_2b`, `tools/research` · 6 berkas):** Mencakup *zero-byte spy* agar berkas hold-out tidak pernah terbaca, batas kecocokan `close_time` `0,99%` vs `1,00%`, ekuivalensi byte-identik worker zero-swap vs `StatisticalEngine`, dan resume checkpoint 2-fase.
+- **Phase 6 (`tests/phase6` · 7 berkas, 80 tes):** Mencakup konfigurasi & validasi 18 parameter (`P6-R62`), *deep immutability* `ResearchSignal`, integrasi OOS `FoldModelValidityVerifier`, eksekusi deterministik & konservasi PnL ($\le 10^{-12}$), ekuitas MTM & proteksi gap metrik, audit batas statis, serta **uji penerimaan air-gap offline (`P6-R68`)** yang menjalankan seluruh pipa Phase 1–6 dalam proses anak terisolasi dengan jaringan diblokir penuh (0 panggilan jaringan).
 
 </details>
 
@@ -191,18 +192,16 @@ xychart-beta
 | Lapisan | Implementasi Aktual |
 | :--- | :--- |
 | **Bahasa & Runtime** | TypeScript `5.7` (`strict`, ESM `NodeNext`, composite build) di atas Node.js `>= 20` |
-| **Validasi & Pengujian** | Zod `3.24` · Vitest `2.1` (`56/56` berkas, `314/314` tes lulus) |
+| **Validasi & Pengujian** | Zod `3.24` · Vitest `2.1` (`63/63` berkas, `394/394` tes lulus · Air-Gap Offline PASS) |
 | **Penyimpanan** | PostgreSQL (`pg`) + `InMemoryStorageAdapter` untuk operasi offline tanpa DB |
-| **Proteksi Baseline** | Verifier otomatis berbasis tag Git (`17` direktori + `2` berkas terlindungi, `0` pengecualian) |
+| **Proteksi Baseline** | Verifier otomatis berbasis tag Git (`20` direktori + `2` berkas terlindungi, `0` pengecualian) |
 | **Keamanan & Batasan** | Nol eksekusi uang nyata · nol API key bursa · nol private key · nol data mentah di repo |
 
 ---
 
-## Arah Pengembangan (Phase 6 – 7)
+## Arah Pengembangan (Phase 6.5 – 7)
 
-- **Phase 6a — Signal Engine (Berikutnya):** Membangun `ResearchSignal` *immutable* dengan verifikasi model *out-of-sample* (`FoldManifest`) dan hash manifest deterministik.
-- **Phase 6b — Deterministic Paper Execution:** Mesin simulasi posisi LONG/SHORT lengkap dengan latency, slippage, fee, konservasi PnL, ekuitas *mark-to-market*, Max Drawdown, Profit Factor, Sharpe, dan Sortino.
-- **Phase 6.5 — Modul Strategi Teknikal Pasar & Perbandingan *Head-to-Head*:** Implementasi indikator klasik (**SMA, Bollinger Bands, Bollinger Band Width, RSI, Stochastic RSI, DMI/ADX**) agar strategi trading pribadi dapat diuji dan dibandingkan secara objektif di meja simulasi Phase 6.
+- **Phase 6.5 — Modul Strategi Teknikal Pasar & Perbandingan *Head-to-Head* (Berikutnya):** Implementasi indikator klasik (**SMA, Bollinger Bands, Bollinger Band Width, RSI, Stochastic RSI, DMI/ADX**) dan antarmuka aturan strategi pribadi agar dapat langsung diuji & dibandingkan secara objektif di `PaperExecutionEngine` Phase 6.
 - **Phase 7 — Market Context Intelligence:** Integrasi konteks pasar & makro lokal secara terukur di atas fondasi simulasi yang sudah teruji.
 
 ---
