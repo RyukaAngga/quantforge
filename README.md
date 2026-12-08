@@ -206,6 +206,34 @@ xychart-beta
 
 ---
 
+## Sorotan Implementasi Phase 6 (Bagian 1 & Bagian 2)
+
+```mermaid
+stateDiagram-v2
+    [*] --> SUBMITTED : ResearchSignal ELIGIBLE (OOS Fold Verified)
+    SUBMITTED --> OPEN : EntryFill di open[j] (k > i, t_open[j] >= t_sim_exec)
+    SUBMITTED --> [*] : Timeout max_fill_wait_us -> EXPIRED_NO_FILL
+    OPEN --> EXITING : Candle ke-(j + H)
+    EXITING --> CLOSED : ExitFill di open[j + H] + Konservasi PnL <= 1e-12
+    CLOSED --> [*]
+```
+
+| Bagian | Paket & Fokus | Pencapaian Kunci Terverifikasi | Tes Lulus |
+| :--- | :--- | :--- | :---: |
+| **Bagian 1 (50%)** | `@quantforge/signal-engine` | `ResearchSignal` *deeply immutable*, validasi kesegaran & `FeatureSnapshotResolver`, integrasi OOS `FoldModelValidityVerifier` (menolak model *in-sample* & *cross-fold*), serta `signal_manifest_hash` UTF-16 invarian permutasi | `65 / 65` |
+| **Bagian 2 (50%)** | `@quantforge/paper-execution` | `ExecutionConfig` (18 parameter, `P6-R62`), jam monotonik, 3 mode latency, slippage volatilitas terkunci-keputusan *past-only* $\sigma_i$, posisi bersamaan MTM, metrik gap-protected (Sharpe/Sortino/Profit Factor/MDD), `boundary-audit`, & gerbang air-gap offline (`P6-R68`, 0 panggilan jaringan) | `15 / 15` |
+
+<details>
+<summary><b>Klik untuk melihat ringkasan kontrak & integritas Phase 6 (<code>phase6-accepted</code>)</b></summary>
+
+- **Merge & Tag:** `25549276` · Tag `phase6-accepted` (`27d4cead`) · `20` direktori + `2` berkas terlindungi (**PASS**, 0 pengecualian).
+- **Regresi Penuh:** `npm run build` = `0` error · `npm test` = **`63/63` berkas, `394/394` tes lulus**.
+- **Bukti Offline Nyata (`P6-R68`):** Seluruh pipa Phase 1–6 dijalankan end-to-end dalam proses anak Node.js terisolasi dengan `fetch`, `WebSocket`, `http/https`, `net`, `tls`, `dns`, dan `dgram` diblokir keras — selesai dengan **0 panggilan jaringan** dan hasil *replay* identik bit-per-bit.
+
+</details>
+
+---
+
 <div align="center">
 <sub>QuantForge · Proyek Riset Pribadi (<code>"private": true</code>) · Hasil eksperimen historis bukan jaminan kinerja finansial nyata.</sub>
 </div>
