@@ -25,6 +25,7 @@ export const PROTECTED_ROOTS = [
   'services/strategy-lab',
   'services/context-intelligence',
   'services/live-market-adapter',
+  'services/context-fusion',
   'tests/phase1',
   'tests/phase2',
   'tests/phase3',
@@ -38,6 +39,7 @@ export const PROTECTED_ROOTS = [
   'tests/phase6_5',
   'tests/phase7',
   'tests/phase7_5',
+  'tests/phase8',
   'docs',
   '.agents',
 ];
