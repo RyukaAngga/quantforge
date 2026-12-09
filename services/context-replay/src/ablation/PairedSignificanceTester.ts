@@ -83,7 +83,16 @@ export function evaluatePairedBlockSignificance(
 ): Readonly<PairedSignificanceResult> {
   const deltas = input.paired_deltas;
   const n = deltas.length;
-  const blockSize = Math.max(1, Math.min(n || 1, Math.floor(input.block_size)));
+  if (
+    typeof input.block_size !== 'number' ||
+    !Number.isSafeInteger(input.block_size) ||
+    input.block_size < 1
+  ) {
+    throw new Error(
+      `INVALID_BLOCK_SIZE: block_size must be a positive safe integer (received: ${String(input.block_size)})`,
+    );
+  }
+  const blockSize = Math.min(n || 1, input.block_size);
   const iterations = input.iterations ?? 1000;
   const seed = input.seed ?? 9001;
 
@@ -166,7 +175,7 @@ export function evaluatePairedBlockSignificance(
     blockSums.push(s);
   }
 
-  const obsSum = obsMean * n;
+  const obsSum = blockSums.reduce((acc, s) => acc + s, 0);
   let permExceed = 0;
   for (let p = 0; p < iterations; p++) {
     let flippedSum = 0;
@@ -206,7 +215,16 @@ export function adjustPairedFamilyMultipleTesting(
   results: readonly Readonly<PairedSignificanceResult>[],
   totalTrialsEvaluated: number,
 ): readonly Readonly<PairedSignificanceResult>[] {
-  const nTrials = Math.max(1, totalTrialsEvaluated);
+  if (
+    typeof totalTrialsEvaluated !== 'number' ||
+    !Number.isSafeInteger(totalTrialsEvaluated) ||
+    totalTrialsEvaluated < 1
+  ) {
+    throw new Error(
+      `INVALID_TOTAL_TRIALS: totalTrialsEvaluated must be an integer >= 1 (received: ${String(totalTrialsEvaluated)})`,
+    );
+  }
+  const nTrials = totalTrialsEvaluated;
   const rawPs = results.map((r) => r.combined_p_value);
   const qValues = computeBenjaminiHochbergQValues(rawPs, nTrials);
 

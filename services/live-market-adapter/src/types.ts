@@ -19,7 +19,7 @@ export interface ClockSkewCalibration {
   readonly server_time_ms: number;
   /** Local machine receipt timestamp in milliseconds captured once at intake boundary. */
   readonly local_receipt_time_ms: number;
-  /** server_time_ms - local_receipt_time_ms (positive => local clock lags exchange). */
+  /** NTP-midpoint clock offset: server_time_ms - round(t_before_ms + rtt_ms / 2) (positive => local clock lags exchange). */
   readonly clock_offset_ms: number;
   /** Measured HTTP round-trip latency in milliseconds. */
   readonly round_trip_latency_ms: number;

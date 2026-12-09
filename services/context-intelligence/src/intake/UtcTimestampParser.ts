@@ -118,7 +118,7 @@ export function parseUtcTimestampToUs(input: string | number): number {
     if (!Number.isSafeInteger(input) || input < 0) {
       throw new Error(`INVALID_UTC_TIMESTAMP: expected non-negative safe integer (${String(input)})`);
     }
-    return input;
+    return Object.is(input, -0) ? 0 : input;
   }
 
   const trimmed = input.trim();
@@ -127,8 +127,19 @@ export function parseUtcTimestampToUs(input: string | number): number {
     if (!Number.isSafeInteger(val) || val < 0) {
       throw new Error(`INVALID_UTC_TIMESTAMP: numeric timestamp out of safe range (${trimmed})`);
     }
-    // Auto-normalize milliseconds (13 digits) vs microseconds (16 digits)
-    return trimmed.length <= 13 ? val * 1_000 : val;
+    // Distinguish 10-digit Unix seconds, 13-digit Unix ms, and >=14-digit Unix us with overflow check
+    let us: number;
+    if (trimmed.length === 10) {
+      us = val * 1_000_000;
+    } else if (trimmed.length === 13) {
+      us = val * 1_000;
+    } else {
+      us = val;
+    }
+    if (!Number.isSafeInteger(us) || us < 0) {
+      throw new Error(`INVALID_UTC_TIMESTAMP: converted microsecond timestamp overflows safe integer (${trimmed})`);
+    }
+    return Object.is(us, -0) ? 0 : us;
   }
 
   // ISO-8601: YYYY-MM-DD[T| ]HH:MM[:SS[.ffffff]][Z|±HH:MM|±HHMM]

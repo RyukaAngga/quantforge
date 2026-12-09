@@ -39,7 +39,7 @@ function assertNonNegativeSafeInt(value: unknown, name: string): number {
       `INVALID_REPLAY_CONFIG: ${name} must be a non-negative safe integer (received: ${String(value)})`,
     );
   }
-  return value;
+  return Object.is(value, -0) ? 0 : value;
 }
 
 function assertPositiveSafeInt(value: unknown, name: string): number {
@@ -87,9 +87,9 @@ export function createReplayConfig(
   if (!Array.isArray(rawSweep) || rawSweep.length === 0) {
     throw new Error('INVALID_REPLAY_CONFIG: lag_sweep_seconds must be a non-empty array');
   }
-  const lagSweep = rawSweep.map((s, idx) =>
-    assertNonNegativeSafeInt(s, `lag_sweep_seconds[${idx}]`),
-  );
+  const lagSweep = [
+    ...new Set(rawSweep.map((s, idx) => assertNonNegativeSafeInt(s, `lag_sweep_seconds[${idx}]`))),
+  ].sort((a, b) => a - b);
 
   const rawHorizons =
     options?.event_study_horizons ?? DEFAULT_REPLAY_CONFIG_PAYLOAD.event_study_horizons;
@@ -180,12 +180,12 @@ export function applyAvailabilityLagPolicy(
     if (totalLag < minAppliedLag) minAppliedLag = totalLag;
     if (totalLag > maxAppliedLag) maxAppliedLag = totalLag;
 
-    out.push(
-      deepFreeze({
-        ...item,
-        available_timestamp_us: effectiveAvail,
-      }),
-    );
+    const cleanItem: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(item)) {
+      if (v !== undefined) cleanItem[k] = v;
+    }
+    cleanItem.available_timestamp_us = effectiveAvail;
+    out.push(deepFreeze(cleanItem as unknown as RawContextItem));
   }
 
   return deepFreeze({

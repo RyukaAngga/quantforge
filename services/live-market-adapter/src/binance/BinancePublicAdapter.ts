@@ -32,6 +32,7 @@ import type {
   SupportedPublicInterval,
 } from '../types.js';
 import {
+  INTERVAL_US_MAP,
   formatCanonicalInstrument,
   parseBinanceExchangeInfoSymbol,
   parseBinanceKlinesResponse,
@@ -145,6 +146,22 @@ export class BinancePublicAdapter implements PublicMarketDataAdapter {
       throw new Error(`INVALID_KLINE_LIMIT: limit must be an integer in [1, 1000] (${String(limit)})`);
     }
 
+    if (!Object.prototype.hasOwnProperty.call(INTERVAL_US_MAP, params.interval)) {
+      throw new Error(`UNSUPPORTED_INTERVAL: "${String(params.interval)}"`);
+    }
+    if (
+      params.start_time_ms !== undefined &&
+      (!Number.isSafeInteger(params.start_time_ms) || params.start_time_ms < 0)
+    ) {
+      throw new Error('INVALID_START_TIME: start_time_ms must be non-negative safe integer');
+    }
+    if (
+      params.end_time_ms !== undefined &&
+      (!Number.isSafeInteger(params.end_time_ms) || params.end_time_ms < 0)
+    ) {
+      throw new Error('INVALID_END_TIME: end_time_ms must be non-negative safe integer');
+    }
+
     // Step 1: Capture session clock skew metadata ONCE before/with intake
     const calibration = await this.calibrateClockSkew();
     const receiptTimeUs = calibration.local_receipt_time_ms * 1_000;
@@ -207,8 +224,22 @@ export class BinancePublicAdapter implements PublicMarketDataAdapter {
     readonly duration_ms: number;
     readonly max_samples?: number;
   }): Promise<Readonly<BookTickerSpreadSummary>> {
-    const cleanSym = params.symbol.trim().toLowerCase();
+    const upperSym = params.symbol.trim().toUpperCase();
+    if (!/^[A-Z0-9]{4,20}$/.test(upperSym)) {
+      throw new Error(`INVALID_SYMBOL: "${String(params.symbol)}"`);
+    }
+    if (!Number.isSafeInteger(params.duration_ms) || params.duration_ms <= 0) {
+      throw new Error(
+        `INVALID_DURATION_MS: duration_ms must be positive safe integer (${String(params.duration_ms)})`,
+      );
+    }
     const maxSamples = params.max_samples ?? 100;
+    if (!Number.isSafeInteger(maxSamples) || maxSamples <= 0) {
+      throw new Error(
+        `INVALID_MAX_SAMPLES: max_samples must be positive safe integer (${String(maxSamples)})`,
+      );
+    }
+    const cleanSym = upperSym.toLowerCase();
     const WsCtor = globalThis.WebSocket;
     if (typeof WsCtor !== 'function') {
       throw new Error('WEBSOCKET_UNAVAILABLE: globalThis.WebSocket is not available in this runtime');
@@ -264,7 +295,14 @@ export class BinancePublicAdapter implements PublicMarketDataAdapter {
     readonly on_closed_candle: (candle: Readonly<CanonicalCandleEvent>) => void;
     readonly on_error?: (err: Error) => void;
   }): PublicStreamHandle {
-    const cleanSym = params.symbol.trim().toLowerCase();
+    const upperSym = params.symbol.trim().toUpperCase();
+    if (!/^[A-Z0-9]{4,20}$/.test(upperSym)) {
+      throw new Error(`INVALID_SYMBOL: "${String(params.symbol)}"`);
+    }
+    if (!Object.prototype.hasOwnProperty.call(INTERVAL_US_MAP, params.interval)) {
+      throw new Error(`UNSUPPORTED_INTERVAL: "${String(params.interval)}"`);
+    }
+    const cleanSym = upperSym.toLowerCase();
     const WsCtor = globalThis.WebSocket;
     if (typeof WsCtor !== 'function') {
       throw new Error('WEBSOCKET_UNAVAILABLE: globalThis.WebSocket is not available in this runtime');

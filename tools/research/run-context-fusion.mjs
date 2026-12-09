@@ -11,7 +11,7 @@
  *   node tools/research/run-context-fusion.mjs --demo --asset ID_EQUITIES --horizon 5
  */
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ExchangeKlineCsvAdapter } from '../../services/market-data/dist/index.js';
 import {
@@ -22,31 +22,65 @@ import {
   VwapInstitutionalPullbackStrategy,
   createMarketExecutionConfig,
 } from '../../services/strategy-lab/dist/index.js';
-import { parseJsonlContextArchive } from '../../services/context-intelligence/dist/index.js';
+import {
+  ALL_CONTEXT_ASSET_CLASSES,
+  parseJsonlContextArchive,
+} from '../../services/context-intelligence/dist/index.js';
 import { ContextAblationComparator } from '../../services/context-fusion/dist/index.js';
 
 const HOUR_US = 3_600_000_000;
 const BASE_TS = 1_714_521_600_000_000;
+const ALLOWED_HORIZONS = new Set([1, 5, 15, 60]);
+const DEFAULT_HOLDOUT_LOCK = resolve('research/preregistration/holdout_lock.json');
+
+function assertNotHoldoutPath(rawPath, flagName) {
+  const resolvedPath = resolve(rawPath);
+  const canonicalPath = existsSync(resolvedPath) ? realpathSync(resolvedPath) : resolvedPath;
+  if (/holdout/i.test(rawPath) || /holdout/i.test(resolvedPath) || /holdout/i.test(canonicalPath)) {
+    console.error(`BLOCKED: holdout path in ${flagName} ("${resolvedPath}") is sealed.`);
+    process.exit(3);
+  }
+  return resolvedPath;
+}
 
 function parseArgs(argv) {
   const opts = {
     demo: false,
     asset: 'XAUUSD_GOLD',
+    interval: '1m',
     horizon: 5,
     csvDir: null,
     contextJsonl: null,
   };
+  const nextVal = (flag, i) => {
+    if (i + 1 >= argv.length) {
+      console.error(`Missing value for ${flag}`);
+      process.exit(2);
+    }
+    return argv[i + 1];
+  };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--demo') opts.demo = true;
-    else if (a === '--asset') opts.asset = argv[++i];
-    else if (a === '--horizon') opts.horizon = Number(argv[++i]);
-    else if (a === '--csv-dir') opts.csvDir = argv[++i];
-    else if (a === '--context-jsonl') opts.contextJsonl = argv[++i];
+    else if (a === '--asset') opts.asset = nextVal(a, i++);
+    else if (a === '--interval') opts.interval = nextVal(a, i++);
+    else if (a === '--horizon') opts.horizon = Number(nextVal(a, i++));
+    else if (a === '--csv-dir') opts.csvDir = nextVal(a, i++);
+    else if (a === '--context-jsonl') opts.contextJsonl = nextVal(a, i++);
     else {
       console.error(`Unknown argument: ${a}`);
       process.exit(2);
     }
+  }
+  if (!ALL_CONTEXT_ASSET_CLASSES.includes(opts.asset)) {
+    console.error(
+      `Invalid --asset "${opts.asset}". Allowed: ${ALL_CONTEXT_ASSET_CLASSES.join(', ')}`,
+    );
+    process.exit(2);
+  }
+  if (!Number.isSafeInteger(opts.horizon) || !ALLOWED_HORIZONS.has(opts.horizon)) {
+    console.error(`Invalid --horizon "${opts.horizon}". Allowed: 1, 5, 15, 60.`);
+    process.exit(2);
   }
   return opts;
 }
@@ -159,18 +193,25 @@ async function main() {
     rawItems = demo.rawItems;
     datasetId = `demo-1h-${opts.asset}`;
   } else {
-    if (/holdout/i.test(opts.csvDir)) {
-      console.error('BLOCKED: holdout directory is sealed.');
-      process.exit(3);
-    }
-    const intake = await new ExchangeKlineCsvAdapter().loadDirectory(resolve(opts.csvDir));
+    const safeCsvDir = assertNotHoldoutPath(opts.csvDir, '--csv-dir');
+    const safeContextJsonl = assertNotHoldoutPath(opts.contextJsonl, '--context-jsonl');
+    const adapter = new ExchangeKlineCsvAdapter({
+      instrument: opts.asset,
+      interval: opts.interval,
+      ...(existsSync(DEFAULT_HOLDOUT_LOCK) ? { holdoutLockPath: DEFAULT_HOLDOUT_LOCK } : {}),
+    });
+    const intake = await adapter.loadDirectory(safeCsvDir);
     candles = intake.candles;
-    rawItems = parseJsonlContextArchive(readFileSync(resolve(opts.contextJsonl), 'utf8'));
+    rawItems = parseJsonlContextArchive(readFileSync(safeContextJsonl, 'utf8'));
     datasetId = intake.manifest.dataset_identity_raw;
   }
 
+  const inferredIntervalUs =
+    candles.length > 0 && candles[0].end_time - candles[0].start_time > 0
+      ? candles[0].end_time - candles[0].start_time
+      : HOUR_US;
   const preset = assetToPreset(opts.asset);
-  const execCfg = createMarketExecutionConfig(preset, { interval_us: HOUR_US });
+  const execCfg = createMarketExecutionConfig(preset, { interval_us: inferredIntervalUs });
   const comparator = new ContextAblationComparator();
   const report = comparator.run({
     dataset_identity: datasetId,

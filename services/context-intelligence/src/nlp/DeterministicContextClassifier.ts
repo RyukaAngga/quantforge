@@ -71,15 +71,36 @@ function isPhraseNegated(lowerText: string, matchIndex: number): boolean {
   return prevTokens.some((tok) => NEGATION_TOKENS.has(tok));
 }
 
+function isWordChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) || // 0-9
+    (code >= 97 && code <= 122) // a-z (text is already lowercased)
+  );
+}
+
+/** Finds the first whole-word occurrence of `phrase` in `lowerText` (avoids "corporate cuts" matching "rate cut"). */
+function findPhraseWithWordBoundary(lowerText: string, phrase: string): number {
+  let startPos = 0;
+  while (startPos <= lowerText.length - phrase.length) {
+    const idx = lowerText.indexOf(phrase, startPos);
+    if (idx === -1) return -1;
+    const beforeOk = idx === 0 || !isWordChar(lowerText.charCodeAt(idx - 1));
+    const afterIdx = idx + phrase.length;
+    const afterOk = afterIdx >= lowerText.length || !isWordChar(lowerText.charCodeAt(afterIdx));
+    if (beforeOk && afterOk) return idx;
+    startPos = idx + 1;
+  }
+  return -1;
+}
+
 function computeIntensifierScale(lowerText: string, matchIndex: number): number {
   const windowText = lowerText.slice(Math.max(0, matchIndex - 28), matchIndex + 24);
   const tokens = tokenizeText(windowText);
   let scale = 1.0;
   for (const tok of tokens) {
+    if (!Object.prototype.hasOwnProperty.call(INTENSIFIER_TOKENS, tok)) continue;
     const mult = INTENSIFIER_TOKENS[tok];
-    if (mult !== undefined) {
-      scale = mult > 1 ? Math.max(scale, mult) : Math.min(scale, mult);
-    }
+    scale = mult > 1 ? Math.max(scale, mult) : Math.min(scale, mult);
   }
   return scale;
 }
@@ -222,7 +243,7 @@ export class DeterministicContextClassifier {
     let horizonHint: ImpactHorizon | null = null;
 
     for (const rule of PHRASE_RULES) {
-      const idx = lowerText.indexOf(rule.phrase);
+      const idx = findPhraseWithWordBoundary(lowerText, rule.phrase);
       if (idx === -1) continue;
 
       const negated = isPhraseNegated(lowerText, idx);
@@ -348,9 +369,19 @@ export class DeterministicContextClassifier {
       category === 'LABOR_DATA' ||
       category === 'GEOPOLITICAL_RISK';
 
+    const hasGlobalLeader =
+      detectedLeaders.includes('FED_CHAIR_POWELL') ||
+      detectedLeaders.includes('US_PRESIDENT_WHITE_HOUSE') ||
+      detectedLeaders.includes('US_TREASURY_SECRETARY') ||
+      detectedLeaders.includes('ECB_PRESIDENT');
+
+    // Avoid matching generic "bps" (basis points) on global Fed/macro headlines!
     const isIndonesiaSpecific =
-      detectedLeaders.includes('BI_GOVERNOR') ||
-      /\b(ihsg|idx|bei|bank\s+indonesia|bi[\s-]rate|rupiah|asing\s+net|bps)\b/i.test(fullText);
+      !hasGlobalLeader &&
+      (detectedLeaders.includes('BI_GOVERNOR') ||
+        /\b(ihsg|idx|bei|bank\s+indonesia|bi[\s-]rate|rupiah|asing\s+net|badan\s+pusat\s+statistik|bps\s+ri|bps\s+indonesia)\b/i.test(
+          fullText,
+        ));
 
     const impactsMutable: Record<ContextAssetClass, AssetImpactAssessment> = {} as Record<
       ContextAssetClass,

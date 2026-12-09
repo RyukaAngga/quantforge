@@ -142,11 +142,23 @@ export interface GeneratePlaceboOptions {
  *  - Semantic payloads (title, body, source, macro_release) undergo a seeded cyclic derangement
  *    so semantic meaning is decoupled from the price bar at each timestamp slot.
  */
+function stripUndefinedEntries<T extends object>(obj: T): T {
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) clean[k] = v;
+  }
+  return clean as T;
+}
+
 export function generatePolarityShufflePlacebo(
   options: GeneratePlaceboOptions,
 ): Readonly<PlaceboContextBatch> {
   const { items, span_start_us: spanStart, span_end_us: spanEnd, seed } = options;
-  if (spanEnd <= spanStart) {
+  if (
+    !Number.isSafeInteger(spanStart) ||
+    !Number.isSafeInteger(spanEnd) ||
+    spanEnd <= spanStart
+  ) {
     throw new Error(`INVALID_REPLAY_SPAN: span_end_us (${spanEnd}) <= span_start_us (${spanStart})`);
   }
 
@@ -158,12 +170,18 @@ export function generatePolarityShufflePlacebo(
     const donor = items[perm[idx]];
     if (perm[idx] !== idx) displaced++;
     const effAvail = effectiveAvail(slot);
-    return deepFreeze({
-      ...donor,
-      external_id: `${slot.external_id}__pl_shuf_${seed}`,
-      published_timestamp_us: slot.published_timestamp_us,
-      available_timestamp_us: effAvail,
-    });
+    const baseId =
+      typeof slot.external_id === 'string' && slot.external_id.length > 0
+        ? slot.external_id
+        : `slot_${idx}`;
+    return deepFreeze(
+      stripUndefinedEntries({
+        ...donor,
+        external_id: `${baseId}__pl_shuf_${seed}_${idx}`,
+        published_timestamp_us: slot.published_timestamp_us,
+        available_timestamp_us: effAvail,
+      }),
+    );
   });
 
   const origAvailSorted = items.map(effectiveAvail).sort((a, b) => a - b);
@@ -228,7 +246,11 @@ export function generateBlockTimeShiftPlacebo(
   options: GeneratePlaceboOptions,
 ): Readonly<PlaceboContextBatch> {
   const { items, span_start_us: spanStart, span_end_us: spanEnd, seed } = options;
-  if (spanEnd <= spanStart) {
+  if (
+    !Number.isSafeInteger(spanStart) ||
+    !Number.isSafeInteger(spanEnd) ||
+    spanEnd <= spanStart
+  ) {
     throw new Error(`INVALID_REPLAY_SPAN: span_end_us (${spanEnd}) <= span_start_us (${spanStart})`);
   }
 
@@ -244,30 +266,40 @@ export function generateBlockTimeShiftPlacebo(
   const spanDuration = spanEnd - spanStart;
   const shiftUs = Math.max(1, Math.floor(spanDuration * shiftFrac));
 
-  const placeboItems: Readonly<RawContextItem>[] = items.map((item) => {
+  const placeboItems: Readonly<RawContextItem>[] = items.map((item, idx) => {
     const origAvail = effectiveAvail(item);
     const origLag = origAvail - item.published_timestamp_us;
 
     let shiftedAvail: number;
     if (origAvail >= spanStart && origAvail <= spanEnd) {
-      // Exact circular wrap strictly inside [spanStart, spanEnd] => zero events lost!
+      // Exact circular wrap strictly inside [spanStart, spanEnd] => zero in-span events lost!
       const rel = origAvail - spanStart;
       const wrapped = (rel + shiftUs) % (spanDuration + 1);
       shiftedAvail = spanStart + wrapped;
+    } else if (origAvail < spanStart) {
+      // Keep pre-span historical events strictly BEFORE spanStart so they NEVER inject into [spanStart, spanEnd]!
+      shiftedAvail = origAvail;
     } else {
+      // Post-span items stay strictly AFTER spanEnd
       shiftedAvail = origAvail + shiftUs;
     }
 
     const shiftedPub = Math.max(0, shiftedAvail - origLag);
     // Keep exact lag invariant whenever shiftedAvail >= origLag
     const finalAvail = shiftedPub + origLag;
+    const baseId =
+      typeof item.external_id === 'string' && item.external_id.length > 0
+        ? item.external_id
+        : `slot_${idx}`;
 
-    return deepFreeze({
-      ...item,
-      external_id: `${item.external_id}__pl_shift_${seed}`,
-      published_timestamp_us: shiftedPub,
-      available_timestamp_us: finalAvail,
-    });
+    return deepFreeze(
+      stripUndefinedEntries({
+        ...item,
+        external_id: `${baseId}__pl_shift_${seed}_${idx}`,
+        published_timestamp_us: shiftedPub,
+        available_timestamp_us: finalAvail,
+      }),
+    );
   });
 
   let exactLags = true;

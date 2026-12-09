@@ -185,10 +185,10 @@ export function createMarketExecutionConfig(
   preset: MarketPresetName,
   overrides?: ExecutionConfigOptions,
 ): Readonly<ExecutionConfig> {
-  const spec = MARKET_EXECUTION_PRESETS[preset];
-  if (!spec) {
+  if (!Object.prototype.hasOwnProperty.call(MARKET_EXECUTION_PRESETS, preset)) {
     throw new Error(`UNKNOWN_MARKET_PRESET: unsupported preset "${String(preset)}"`);
   }
+  const spec = MARKET_EXECUTION_PRESETS[preset];
   return createExecutionConfig({
     ...spec.options,
     ...(overrides ?? {}),

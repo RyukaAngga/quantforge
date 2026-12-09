@@ -130,7 +130,9 @@ export class SourceReliabilityRegistry {
     }
 
     const key = normalizeSourceKey(rawSource);
-    const entry = this.customSources.get(key) ?? KNOWN_SOURCES[key];
+    const entry =
+      this.customSources.get(key) ??
+      (Object.prototype.hasOwnProperty.call(KNOWN_SOURCES, key) ? KNOWN_SOURCES[key] : undefined);
 
     const normalizedId = entry ? entry.canonical_id : key || 'unknown';
     const tier: SourceTier = entry ? entry.tier : 'UNKNOWN';

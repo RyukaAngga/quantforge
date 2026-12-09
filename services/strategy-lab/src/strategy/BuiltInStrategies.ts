@@ -101,7 +101,7 @@ export class TurtleDonchianBreakoutStrategy implements TradingStrategy {
   public evaluate(ctx: StrategyEvaluationContext): Readonly<StrategyDecision> {
     const prev = ctx.prev_indicators;
     const curr = ctx.indicators;
-    if (!prev || !prev.donchian || !curr.dmi_adx.adx || !curr.supertrend) {
+    if (!prev || !prev.donchian || curr.dmi_adx.adx === null || !curr.supertrend) {
       return abstain('WARMUP');
     }
     if (curr.dmi_adx.adx < this.minAdx) {

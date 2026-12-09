@@ -42,6 +42,9 @@ function assertNonNegativeDecimal(raw: unknown, fieldName: string): { str: strin
     throw new Error(`INVALID_PUBLIC_PAYLOAD: ${fieldName} must be string or number`);
   }
   const str = String(raw).trim();
+  if (str.length === 0) {
+    throw new Error(`INVALID_VOLUME: ${fieldName} must not be empty or whitespace`);
+  }
   const num = Number(str);
   if (!Number.isFinite(num) || num < 0) {
     throw new Error(`INVALID_VOLUME: ${fieldName} must be finite >= 0 (received: ${str})`);
@@ -84,10 +87,10 @@ export function parseBinanceKlinesResponse(params: {
   readonly candles: readonly Readonly<CanonicalCandleEvent>[];
   readonly dropped_unclosed: number;
 } {
-  const intervalUs = INTERVAL_US_MAP[params.interval];
-  if (!intervalUs) {
+  if (!Object.prototype.hasOwnProperty.call(INTERVAL_US_MAP, params.interval)) {
     throw new Error(`UNSUPPORTED_INTERVAL: "${String(params.interval)}"`);
   }
+  const intervalUs = INTERVAL_US_MAP[params.interval];
   const instrument = params.instrument ?? formatCanonicalInstrument(params.symbol);
   const provider = params.provider_name ?? 'binance-public-rest';
 
@@ -247,12 +250,34 @@ export function parseBinanceWsKline(
   }
 
   const interval = msg.k.i as SupportedPublicInterval;
-  const intervalUs = INTERVAL_US_MAP[interval];
-  if (!intervalUs) {
+  if (!Object.prototype.hasOwnProperty.call(INTERVAL_US_MAP, interval)) {
     throw new Error(`UNSUPPORTED_INTERVAL: "${String(msg.k.i)}"`);
   }
+  const intervalUs = INTERVAL_US_MAP[interval];
 
-  const startTimeUs = msg.k.t * 1_000;
+  if (!Number.isSafeInteger(receiptTimestampUs) || receiptTimestampUs < 0) {
+    throw new Error(
+      `INVALID_WS_KLINE: receiptTimestampUs must be a non-negative safe integer (${String(receiptTimestampUs)})`,
+    );
+  }
+  if (typeof msg.s !== 'string' || msg.s.trim().length === 0) {
+    throw new Error(`INVALID_WS_KLINE: missing or empty symbol "${String(msg.s)}"`);
+  }
+  const openTimeMs = msg.k.t;
+  if (
+    typeof openTimeMs !== 'number' ||
+    !Number.isSafeInteger(openTimeMs) ||
+    openTimeMs < 0 ||
+    openTimeMs > Math.floor((Number.MAX_SAFE_INTEGER - intervalUs) / 1_000)
+  ) {
+    throw new Error(`INVALID_WS_KLINE: invalid open time k.t (${String(openTimeMs)})`);
+  }
+  const tradeCount = msg.k.n;
+  if (typeof tradeCount !== 'number' || !Number.isSafeInteger(tradeCount) || tradeCount < 0) {
+    throw new Error(`INVALID_WS_KLINE: invalid trade count k.n (${String(tradeCount)})`);
+  }
+
+  const startTimeUs = openTimeMs * 1_000;
   const endTimeUs = startTimeUs + intervalUs;
   const open = assertPositiveDecimal(msg.k.o, 'k.o');
   const high = assertPositiveDecimal(msg.k.h, 'k.h');
@@ -262,7 +287,7 @@ export function parseBinanceWsKline(
   const vol = assertNonNegativeDecimal(msg.k.v, 'k.v');
   const qVol = assertNonNegativeDecimal(msg.k.q, 'k.q');
 
-  const instrument = formatCanonicalInstrument(msg.s ?? 'UNKNOWN');
+  const instrument = formatCanonicalInstrument(msg.s);
   return deepFreeze({
     event_id: `binance_ws_${instrument}_${interval}_${startTimeUs}`,
     provider: providerName,
