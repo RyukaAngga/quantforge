@@ -21,3 +21,31 @@ export {
   EventStudyAnalyzer,
   type EventStudyInput,
 } from './replay/EventStudyAnalyzer.js';
+
+// Phase 9 Bagian 2 — Placebo Controls, Paired Significance, & Walk-Forward Ablation Runner
+export {
+  createDeterministicPrng,
+  generatePolarityShufflePlacebo,
+  generateBlockTimeShiftPlacebo,
+  type PlaceboMode,
+  type PlaceboInvarianceAudit,
+  type PlaceboContextBatch,
+  type GeneratePlaceboOptions,
+} from './ablation/PlaceboContextGenerator.js';
+export {
+  evaluatePairedBlockSignificance,
+  adjustPairedFamilyMultipleTesting,
+  evaluateTrialDeflatedSharpe,
+  type PairedBootstrapInput,
+  type PairedSignificanceResult,
+} from './ablation/PairedSignificanceTester.js';
+export {
+  ContextWalkForwardAblationRunner,
+  formatPhase9StudyMarkdown,
+  type AblationVerdict,
+  type StrategyReplayAblationRow,
+  type LatencyStressPointResult,
+  type PlaceboControlComparison,
+  type Phase9AblationInput,
+  type Phase9AblationStudyReport,
+} from './ablation/ContextWalkForwardAblationRunner.js';
