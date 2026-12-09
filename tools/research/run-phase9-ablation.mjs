@@ -13,7 +13,7 @@
  *   node tools/research/run-phase9-ablation.mjs --demo --asset ID_EQUITIES --timeframe 1h --horizon 5 --with-ml
  */
 
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { ExchangeKlineCsvAdapter } from '../../services/market-data/dist/index.js';
 import {
@@ -24,7 +24,10 @@ import {
   VwapInstitutionalPullbackStrategy,
   createMarketExecutionConfig,
 } from '../../services/strategy-lab/dist/index.js';
-import { parseJsonlContextArchive } from '../../services/context-intelligence/dist/index.js';
+import {
+  ALL_CONTEXT_ASSET_CLASSES,
+  parseJsonlContextArchive,
+} from '../../services/context-intelligence/dist/index.js';
 import {
   ContextWalkForwardAblationRunner,
   REPLAY_TIMEFRAME_US,
@@ -32,12 +35,25 @@ import {
 } from '../../services/context-replay/dist/index.js';
 
 const BASE_TS = 1_717_200_000_000_000; // 2024-06-01T00:00:00Z
+const ALLOWED_HORIZONS = new Set([1, 5, 15, 60]);
+const DEFAULT_HOLDOUT_LOCK = resolve('research/preregistration/holdout_lock.json');
+
+function assertNotHoldoutPath(rawPath, flagName) {
+  const resolvedPath = resolve(rawPath);
+  const canonicalPath = existsSync(resolvedPath) ? realpathSync(resolvedPath) : resolvedPath;
+  if (/holdout/i.test(rawPath) || /holdout/i.test(resolvedPath) || /holdout/i.test(canonicalPath)) {
+    console.error(`HOLDOUT_GUARD: Refusing holdout path in ${flagName} ("${resolvedPath}").`);
+    process.exit(3);
+  }
+  return resolvedPath;
+}
 
 function parseArgs(argv) {
   const opts = {
     demo: false,
     asset: 'XAUUSD_GOLD',
     timeframe: '1h',
+    sourceInterval: '1m',
     horizon: 5,
     lagSec: 300,
     withMl: false,
@@ -45,21 +61,43 @@ function parseArgs(argv) {
     contextJsonl: null,
     outDir: null,
   };
+  const nextVal = (flag, i) => {
+    if (i + 1 >= argv.length) {
+      console.error(`Missing value for ${flag}`);
+      process.exit(2);
+    }
+    return argv[i + 1];
+  };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--demo') opts.demo = true;
     else if (a === '--with-ml') opts.withMl = true;
-    else if (a === '--asset') opts.asset = argv[++i];
-    else if (a === '--timeframe') opts.timeframe = argv[++i];
-    else if (a === '--horizon') opts.horizon = Number(argv[++i]);
-    else if (a === '--lag-sec') opts.lagSec = Number(argv[++i]);
-    else if (a === '--csv-dir') opts.csvDir = argv[++i];
-    else if (a === '--context-jsonl') opts.contextJsonl = argv[++i];
-    else if (a === '--out') opts.outDir = argv[++i];
+    else if (a === '--asset') opts.asset = nextVal(a, i++);
+    else if (a === '--timeframe') opts.timeframe = nextVal(a, i++);
+    else if (a === '--source-interval') opts.sourceInterval = nextVal(a, i++);
+    else if (a === '--horizon') opts.horizon = Number(nextVal(a, i++));
+    else if (a === '--lag-sec') opts.lagSec = Number(nextVal(a, i++));
+    else if (a === '--csv-dir') opts.csvDir = nextVal(a, i++);
+    else if (a === '--context-jsonl') opts.contextJsonl = nextVal(a, i++);
+    else if (a === '--out') opts.outDir = nextVal(a, i++);
     else {
       console.error(`Unknown argument: ${a}`);
       process.exit(2);
     }
+  }
+  if (!ALL_CONTEXT_ASSET_CLASSES.includes(opts.asset)) {
+    console.error(
+      `Invalid --asset "${opts.asset}". Allowed: ${ALL_CONTEXT_ASSET_CLASSES.join(', ')}`,
+    );
+    process.exit(2);
+  }
+  if (!Number.isSafeInteger(opts.horizon) || !ALLOWED_HORIZONS.has(opts.horizon)) {
+    console.error(`Invalid --horizon "${opts.horizon}". Allowed: 1, 5, 15, 60.`);
+    process.exit(2);
+  }
+  if (!Number.isSafeInteger(opts.lagSec) || opts.lagSec < 0) {
+    console.error(`Invalid --lag-sec "${opts.lagSec}". Expected integer >= 0.`);
+    process.exit(2);
   }
   return opts;
 }
@@ -177,6 +215,10 @@ async function main() {
     process.exit(2);
   }
 
+  if (opts.outDir) {
+    assertNotHoldoutPath(opts.outDir, '--out');
+  }
+
   let candles;
   let rawNews;
   let datasetId;
@@ -191,18 +233,16 @@ async function main() {
       console.error('Provide --demo OR both --csv-dir <path> and --context-jsonl <file>.');
       process.exit(2);
     }
-    const lowerPath = `${opts.csvDir} ${opts.contextJsonl}`.toLowerCase();
-    if (lowerPath.includes('holdout')) {
-      console.error('HOLDOUT_GUARD: Refusing to open any holdout directory/file.');
-      process.exit(3);
-    }
-    const adapter = new ExchangeKlineCsvAdapter();
-    const loaded = await adapter.loadDirectory(resolve(opts.csvDir), {
+    const safeCsvDir = assertNotHoldoutPath(opts.csvDir, '--csv-dir');
+    const safeContextJsonl = assertNotHoldoutPath(opts.contextJsonl, '--context-jsonl');
+    const adapter = new ExchangeKlineCsvAdapter({
       instrument: opts.asset,
-      interval: '1m',
+      interval: opts.sourceInterval,
+      ...(existsSync(DEFAULT_HOLDOUT_LOCK) ? { holdoutLockPath: DEFAULT_HOLDOUT_LOCK } : {}),
     });
+    const loaded = await adapter.loadDirectory(safeCsvDir);
     candles = loaded.candles;
-    rawNews = parseJsonlContextArchive(readFileSync(resolve(opts.contextJsonl), 'utf8'));
+    rawNews = parseJsonlContextArchive(readFileSync(safeContextJsonl, 'utf8'));
     datasetId = `p9-local-${opts.asset.toLowerCase()}-${opts.timeframe}`;
   }
 

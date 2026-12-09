@@ -77,9 +77,14 @@ export class HistoricalContextReplayer {
     // 2. Enforce realistic AvailabilityLagPolicy on every historical context item
     const lagBatch = applyAvailabilityLagPolicy(input.raw_context_items, replayCfg.lag_policy);
 
+    const effectiveSafetyMargin =
+      input.replay_config?.decision_safety_margin_us !== undefined
+        ? replayCfg.decision_safety_margin_us
+        : (input.fusion_config?.decision_safety_margin_us ?? replayCfg.decision_safety_margin_us);
+
     // Count items whose effective availability lies strictly AFTER the final decision cutoff
     const lastDecisionCutoff =
-      activeCandles[activeCandles.length - 1].end_time - replayCfg.decision_safety_margin_us;
+      activeCandles[activeCandles.length - 1].end_time - effectiveSafetyMargin;
     let futureItemsExcluded = 0;
     for (const item of lagBatch.items) {
       const effAvail = item.available_timestamp_us ?? item.published_timestamp_us;
@@ -92,7 +97,7 @@ export class HistoricalContextReplayer {
     const fusionEngine = new ContextAwareFeatureEngine({
       fusion_config: {
         ...(input.fusion_config ?? {}),
-        decision_safety_margin_us: replayCfg.decision_safety_margin_us,
+        decision_safety_margin_us: effectiveSafetyMargin,
       },
       indicator_config: input.indicator_config,
       context_config: input.context_config,
@@ -119,7 +124,7 @@ export class HistoricalContextReplayer {
     let maxViolationUs = 0;
     for (let i = 0; i < fusedBatch.snapshots.length; i++) {
       const snap = fusedBatch.snapshots[i];
-      const expectedCutoff = activeCandles[i].end_time - replayCfg.decision_safety_margin_us;
+      const expectedCutoff = activeCandles[i].end_time - effectiveSafetyMargin;
       if (snap.context_snapshot.timestamp_us > expectedCutoff) {
         const diff = snap.context_snapshot.timestamp_us - expectedCutoff;
         if (diff > maxViolationUs) maxViolationUs = diff;

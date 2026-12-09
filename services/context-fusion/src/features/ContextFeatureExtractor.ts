@@ -88,8 +88,28 @@ export function computeSentimentPriceDivergence(params: {
     return_window: windowW,
   } = params;
 
+  if (
+    typeof sent !== 'number' ||
+    !Number.isFinite(sent) ||
+    typeof conf !== 'number' ||
+    !Number.isFinite(conf) ||
+    typeof windowW !== 'number' ||
+    !Number.isSafeInteger(windowW) ||
+    windowW < 1
+  ) {
+    throw new Error(
+      `INVALID_DIVERGENCE_INPUT: sent=${String(sent)}, conf=${String(conf)}, window=${String(windowW)}`,
+    );
+  }
   if (pastClose === null || atrPct === null) return null;
-  if (currClose <= 0 || pastClose <= 0 || !Number.isFinite(atrPct) || atrPct < 0) {
+  if (
+    !Number.isFinite(currClose) ||
+    currClose <= 0 ||
+    !Number.isFinite(pastClose) ||
+    pastClose <= 0 ||
+    !Number.isFinite(atrPct) ||
+    atrPct < 0
+  ) {
     throw new Error(
       `INVALID_DIVERGENCE_INPUT: currClose=${currClose}, pastClose=${pastClose}, atrPct=${atrPct}`,
     );

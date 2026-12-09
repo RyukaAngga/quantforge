@@ -76,16 +76,56 @@ export function resampleCandlesToTimeframe(
     );
   }
 
-  // Validate monotonic ordering & closed status
+  // Validate monotonic non-overlapping ordering, span consistency, bucket containment, closed status, & OHLCV
   for (let i = 0; i < candles.length; i++) {
     const c = candles[i];
     if (!c.is_closed) {
       throw new Error(`UNCLOSED_CANDLE: source candle[${i}] (${c.event_id}) has is_closed=false`);
     }
-    if (i > 0 && c.start_time <= candles[i - 1].start_time) {
+    const span = c.end_time - c.start_time;
+    if (!Number.isSafeInteger(c.start_time) || !Number.isSafeInteger(c.end_time) || span !== sourceIntervalUs) {
       throw new Error(
-        `NON_MONOTONIC_CANDLES: candle[${i}].start_time (${c.start_time}) <= prev (${candles[i - 1].start_time})`,
+        `INVALID_CANDLE_SPAN: candle[${i}] (${c.event_id}) span (${span}) !== expected (${sourceIntervalUs})`,
       );
+    }
+    if (i > 0 && c.start_time < candles[i - 1].end_time) {
+      throw new Error(
+        `NON_MONOTONIC_CANDLES: candle[${i}].start_time (${c.start_time}) < prev.end_time (${candles[i - 1].end_time})`,
+      );
+    }
+    const bStart = Math.floor(c.start_time / targetUs) * targetUs;
+    if (c.end_time > bStart + targetUs) {
+      throw new Error(
+        `UNALIGNED_BUCKET_BOUNDARY: candle[${i}] (${c.event_id}) [${c.start_time}, ${c.end_time}] straddles UTC bucket boundary ${bStart + targetUs}`,
+      );
+    }
+
+    const oNum = Number(c.open);
+    const hNum = Number(c.high);
+    const lNum = Number(c.low);
+    const cNum = Number(c.close);
+    const vNum = Number(c.volume);
+    const qRaw = c.quote_volume === undefined ? 0 : Number(c.quote_volume);
+    if (
+      !Number.isFinite(oNum) ||
+      oNum <= 0 ||
+      !Number.isFinite(hNum) ||
+      hNum <= 0 ||
+      !Number.isFinite(lNum) ||
+      lNum <= 0 ||
+      !Number.isFinite(cNum) ||
+      cNum <= 0 ||
+      lNum > hNum ||
+      oNum < lNum ||
+      oNum > hNum ||
+      cNum < lNum ||
+      cNum > hNum ||
+      !Number.isFinite(vNum) ||
+      vNum < 0 ||
+      !Number.isFinite(qRaw) ||
+      qRaw < 0
+    ) {
+      throw new Error(`INVALID_OHLCV_VALUE: invalid OHLCV invariants in candle[${i}] (${c.event_id})`);
     }
   }
 
@@ -119,6 +159,7 @@ export function resampleCandlesToTimeframe(
     volume: number;
     quoteVolume: number;
     tradeCount: number;
+    anySynthetic: boolean;
   }
 
   const buckets: BucketAcc[] = [];
@@ -148,8 +189,9 @@ export function resampleCandlesToTimeframe(
         lowNum: lNum,
         lowStr: c.low,
         volume: vol,
-        quoteVolume: Number.isFinite(qVol) ? qVol : 0,
+        quoteVolume: qVol,
         tradeCount: c.trade_count ?? 0,
+        anySynthetic: Boolean(c.is_synthetic),
       };
     } else {
       current.count++;
@@ -163,8 +205,9 @@ export function resampleCandlesToTimeframe(
         current.lowStr = c.low;
       }
       current.volume += vol;
-      current.quoteVolume += Number.isFinite(qVol) ? qVol : 0;
+      current.quoteVolume += qVol;
       current.tradeCount += c.trade_count ?? 0;
+      if (c.is_synthetic) current.anySynthetic = true;
     }
   }
   if (current !== null) buckets.push(current);
@@ -199,7 +242,7 @@ export function resampleCandlesToTimeframe(
         quote_volume: b.quoteVolume.toFixed(6),
         trade_count: b.tradeCount,
         is_closed: true,
-        is_synthetic: b.first.is_synthetic ?? false,
+        is_synthetic: b.anySynthetic,
         timestamps: {
           event_time: b.bucketEnd,
           ingest_time: b.bucketEnd,

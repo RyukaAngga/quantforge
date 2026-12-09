@@ -30,6 +30,7 @@ import {
   type PaperPosition,
 } from '@quantforge/paper-execution';
 import {
+  computeBenjaminiHochbergQValues,
   generateStrategySignals,
   type DeflatedSharpeEvaluation,
   type IndicatorConfigOptions,
@@ -252,10 +253,13 @@ function executeStrategyOverCandles(
 }
 
 /**
- * Builds chronological paired per-opportunity return deltas and computes the exact
- * overlap-aware block size for Circular Block Bootstrap / Permutation:
- *  - When trades fire every bar (avgBarGap = 1) with horizon H, block_size = H.
- *  - When trades are spaced >= H bars apart (strictly non-overlapping), block_size = 1.
+ * Builds chronological paired per-opportunity return deltas and computes the local
+ * cluster-aware overlap block size for Circular Block Bootstrap / Permutation:
+ *  - Counts the maximum number of active decision bars falling within any single
+ *    overlapping horizon window [bars[i], bars[i] + horizon), capped at horizon.
+ *  - Sparse non-overlapping trades (gap >= horizon) yield block_size = 1.
+ *  - Burst-clustered consecutive trades (e.g., 10 bars in [35..44] with H=15) yield block_size = 10
+ *    even if separated by hundreds of quiet bars (never collapses to 1!).
  */
 function buildPairedReturnDeltas(
   baseByBar: ReadonlyMap<number, number>,
@@ -268,11 +272,16 @@ function buildPairedReturnDeltas(
   const bars = [...barSet].sort((a, b) => a - b);
   const deltas = bars.map((bar) => (gatedByBar.get(bar) ?? 0) - (baseByBar.get(bar) ?? 0));
 
-  let overlapBlockSize = 1;
-  if (bars.length >= 2) {
-    const avgGap = (bars[bars.length - 1] - bars[0]) / (bars.length - 1);
-    overlapBlockSize = Math.max(1, Math.ceil(horizon / Math.max(1, avgGap)));
+  let maxOverlap = 1;
+  let right = 0;
+  for (let left = 0; left < bars.length; left++) {
+    while (right < bars.length && bars[right] < bars[left] + horizon) {
+      right++;
+    }
+    const windowCount = right - left;
+    if (windowCount > maxOverlap) maxOverlap = windowCount;
   }
+  const overlapBlockSize = Math.max(1, Math.min(horizon, maxOverlap));
   return { deltas, overlapBlockSize };
 }
 
@@ -336,12 +345,18 @@ export class ContextWalkForwardAblationRunner {
 
     // Honest total trials N across the ENTIRE experiment family:
     //   base arms + gated arms + lag sweep points * strategies + 2 placebos * strategies + optional ML (2 arms) + prior_trials
+    const priorTrials = input.prior_trials_count ?? 0;
+    if (!Number.isSafeInteger(priorTrials) || priorTrials < 0) {
+      throw new Error(
+        `INVALID_PRIOR_TRIALS: prior_trials_count must be a non-negative safe integer (received: ${String(priorTrials)})`,
+      );
+    }
     const mlTrialCount = input.system2_ml?.enabled ? 2 : 0;
     const totalTrials = Math.max(
       1,
       input.base_strategies.length * (2 + replayCfg.lag_sweep_seconds.length + 2) +
         mlTrialCount +
-        (input.prior_trials_count ?? 0),
+        priorTrials,
     );
 
     // 2. Track A: Primary With-Context Strategy Ablation + Paired Block Bootstrap / Permutation
@@ -379,6 +394,28 @@ export class ContextWalkForwardAblationRunner {
       totalTrials,
     );
 
+    const prelimDsrs: Readonly<DeflatedSharpeEvaluation>[] = [];
+    for (const item of rawGatedRuns) {
+      prelimDsrs.push(evaluateTrialDeflatedSharpe(item.base.run.closedReturns, totalTrials));
+      prelimDsrs.push(evaluateTrialDeflatedSharpe(item.gatedRun.closedReturns, totalTrials));
+    }
+    const dsrBhQ = computeBenjaminiHochbergQValues(
+      prelimDsrs.map((d) => d.raw_p_value),
+      totalTrials,
+    );
+    const finalizedDsrs = prelimDsrs.map((d, i) =>
+      deepFreeze({
+        ...d,
+        bh_fdr_q_value: dsrBhQ[i] !== null ? round6(dsrBhQ[i]!) : null,
+        survives_multiple_testing:
+          d.sample_size_trades >= 30 &&
+          d.deflated_sharpe_ratio !== null &&
+          d.deflated_sharpe_ratio >= 0.95 &&
+          dsrBhQ[i] !== null &&
+          dsrBhQ[i]! <= 0.05,
+      }),
+    );
+
     const strategyAblations: Readonly<StrategyReplayAblationRow>[] = rawGatedRuns.map((item, idx) => {
       const bRun = item.base.run;
       const gRun = item.gatedRun;
@@ -399,13 +436,13 @@ export class ContextWalkForwardAblationRunner {
         baseline_avg_net_return_bps: bRun.avgNetReturnBps,
         baseline_net_pnl_usdt: bRun.netPnlUsdt,
         baseline_max_drawdown: bRun.maxDrawdown,
-        baseline_dsr: evaluateTrialDeflatedSharpe(bRun.closedReturns, totalTrials),
+        baseline_dsr: finalizedDsrs[idx * 2],
 
         gated_closed_trades: gRun.closedPositions,
         gated_avg_net_return_bps: gRun.avgNetReturnBps,
         gated_net_pnl_usdt: gRun.netPnlUsdt,
         gated_max_drawdown: gRun.maxDrawdown,
-        gated_dsr: evaluateTrialDeflatedSharpe(gRun.closedReturns, totalTrials),
+        gated_dsr: finalizedDsrs[idx * 2 + 1],
 
         blocked_trades_count: blockedCount,
         blocked_trades_avg_net_return_bps:
@@ -473,9 +510,14 @@ export class ContextWalkForwardAblationRunner {
       };
     };
 
-    // 3. Track C: Latency Stress Sweep (e.g., +0s, +120s, +300s, +900s)
+    // 3. Track C: Latency Stress Sweep (sorted ascending, e.g., +0s, +120s, +300s, +900s)
+    const baseMinNewsLagSec = replayCfg.lag_policy.enforce_minimum_lag
+      ? Math.floor(replayCfg.lag_policy.min_news_lag_us / 1_000_000)
+      : 0;
+    const baseExtraStressUs = replayCfg.lag_policy.extra_stress_lag_us;
     const latencyStressSweep: Readonly<LatencyStressPointResult>[] =
       replayCfg.lag_sweep_seconds.map((extraSec) => {
+        const totalExtraUs = baseExtraStressUs + extraSec * 1_000_000;
         const stressReplay = this.replayer.replay({
           dataset_identity: `${input.dataset_identity}__lag_${extraSec}s`,
           candles: activeCandles,
@@ -485,7 +527,7 @@ export class ContextWalkForwardAblationRunner {
             ...replayCfg,
             lag_policy: {
               ...replayCfg.lag_policy,
-              extra_stress_lag_us: extraSec * 1_000_000,
+              extra_stress_lag_us: totalExtraUs,
             },
           },
           fusion_config: input.fusion_config,
@@ -496,7 +538,7 @@ export class ContextWalkForwardAblationRunner {
         return deepFreeze({
           extra_lag_seconds: extraSec,
           effective_min_news_lag_seconds:
-            Math.floor(replayCfg.lag_policy.min_news_lag_us / 1_000_000) + extraSec,
+            baseMinNewsLagSec + Math.floor(totalExtraUs / 1_000_000),
           mean_paired_delta_bps: summary.meanPairedDeltaBps,
           mean_filter_value_added_bps: summary.meanFilterAddedBps,
           total_blocked_trades: summary.totalBlocked,
@@ -581,11 +623,16 @@ export class ContextWalkForwardAblationRunner {
     );
     const beatsAllPlacebos = aggregateRealPairedBps > maxPlaceboDeltaBps;
 
-    // Check lag survival at the highest tested stress point <= 300s (or primary if sweep is [0])
+    // Check lag survival across all tested stress points up to 300s (specifically the highest point <= 300s)
+    const pointsUpTo300 = latencyStressSweep.filter((pt) => pt.extra_lag_seconds <= 300);
     const stress300 =
-      latencyStressSweep.find((pt) => pt.extra_lag_seconds === 300) ??
-      latencyStressSweep[latencyStressSweep.length - 1];
-    const survivesLagStress = stress300.mean_paired_delta_bps > 0;
+      pointsUpTo300.length > 0
+        ? pointsUpTo300[pointsUpTo300.length - 1]
+        : latencyStressSweep[0];
+    const survivesLagStress =
+      pointsUpTo300.length > 0
+        ? pointsUpTo300.every((pt) => pt.mean_paired_delta_bps > 0)
+        : stress300.mean_paired_delta_bps > 0;
 
     // Does at least one strategy achieve statistically significant positive paired delta after BH-FDR?
     const significantPositiveStrategies = strategyAblations.filter(

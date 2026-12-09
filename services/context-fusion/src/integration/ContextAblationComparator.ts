@@ -241,6 +241,11 @@ export class ContextAblationComparator {
 
     // Honest total trials N = 2 * base_strategies + hybrids + prior_trials_count
     const priorTrials = input.prior_trials_count ?? 0;
+    if (!Number.isSafeInteger(priorTrials) || priorTrials < 0) {
+      throw new Error(
+        `INVALID_PRIOR_TRIALS: prior_trials_count must be a non-negative safe integer (received: ${String(priorTrials)})`,
+      );
+    }
     const totalTrials = Math.max(
       1,
       rawPairs.length * 2 + rawHybrids.length + priorTrials,

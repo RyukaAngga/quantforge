@@ -215,32 +215,59 @@ function runSingleSystem2Arm(params: {
   const H = input.horizon;
   const direction = input.direction;
   const minTrainSamples = input.min_train_samples ?? 30;
-  const pMetaThreshold = input.p_meta_threshold ?? 0.5;
-  const minPredReturn = input.min_predicted_return ?? -1.0;
+  if (!Number.isSafeInteger(minTrainSamples) || minTrainSamples < 1) {
+    throw new Error(`INVALID_WALK_FORWARD_PARAM: min_train_samples must be integer >= 1 (${String(minTrainSamples)})`);
+  }
+  if (!Number.isSafeInteger(input.val_window_candles) || input.val_window_candles < 1) {
+    throw new Error(
+      `INVALID_WALK_FORWARD_PARAM: val_window_candles must be integer >= 1 (${String(input.val_window_candles)})`,
+    );
+  }
+  const pMetaThreshold =
+    input.p_meta_threshold ?? input.execution_config?.p_meta_threshold ?? 0.5;
+  const minPredReturn =
+    input.min_predicted_return ?? input.execution_config?.min_predicted_return ?? -1.0;
 
   const execCfg = createExecutionConfig({
     latency_mode: 'ZERO_LATENCY',
     slippage_model: 'FIXED_BPS',
     fixed_slippage_bps: 1.0,
     taker_fee_bps: 5.0,
+    ...(input.execution_config ?? {}),
     p_meta_threshold: pMetaThreshold,
     min_predicted_return: minPredReturn,
-    ...(input.execution_config ?? {}),
   });
 
   const costConfig = resolveResearchCostConfig({
     fee_bps: execCfg.taker_fee_bps,
+    slippage_model: execCfg.slippage_model,
     fixed_slippage_bps: execCfg.fixed_slippage_bps,
+    spread_bps: execCfg.spread_bps,
+    volatility_multiplier: execCfg.volatility_multiplier,
     latency_slippage_bps: 0,
     cost_mode: 'ROUND_TRIP',
   });
 
   // Precompute EXECUTABLE_OPEN cost-aware labels: entry = open[i+1], exit = open[i+1+H]
+  // using past-only decision-locked sigma_i when HALF_SPREAD_PLUS_VOLATILITY is active
+  const volLookback = execCfg.volatility_window;
+  const closePrices = candles.map((c) => Number(c.close));
   const netReturns: (number | null)[] = new Array(candles.length).fill(null);
   for (let i = 0; i + 1 + H < candles.length; i++) {
     const entryOpen = Number(candles[i + 1].open);
     const exitOpen = Number(candles[i + 1 + H].open);
-    const res = computeExecutableNetReturn(direction, entryOpen, exitOpen, costConfig);
+    let sigmaI = 0;
+    if (execCfg.slippage_model === 'HALF_SPREAD_PLUS_VOLATILITY' && i >= volLookback + 1) {
+      const logRets: number[] = [];
+      for (let t = i - volLookback; t <= i - 1; t++) {
+        logRets.push(Math.log(closePrices[t] / closePrices[t - 1]));
+      }
+      const meanR = logRets.reduce((a, b) => a + b, 0) / logRets.length;
+      let ss = 0;
+      for (const r of logRets) ss += (r - meanR) * (r - meanR);
+      sigmaI = Math.sqrt(Math.max(0, ss / (logRets.length - 1)));
+    }
+    const res = computeExecutableNetReturn(direction, entryOpen, exitOpen, costConfig, sigmaI);
     netReturns[i] = res.net_return_exact;
   }
 

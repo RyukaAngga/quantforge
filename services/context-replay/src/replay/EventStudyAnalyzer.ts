@@ -113,6 +113,11 @@ export class EventStudyAnalyzer {
         continue;
       }
 
+      // Exclude pre-dataset historical events preceding candles[0].start_time so they never pile onto bar 0
+      if (candles.length === 0 || ev.available_timestamp_us < candles[0].start_time) {
+        continue;
+      }
+
       const barIdx = findFirstObservingBarIndex(endTimes, ev.available_timestamp_us, safetyMargin);
       if (barIdx < 0) {
         continue; // Event occurs after the end of the candle series
@@ -120,12 +125,14 @@ export class EventStudyAnalyzer {
 
       const sign: 1 | -1 = bias > 0 ? 1 : -1;
 
+      // Strictly pre-event drift: stops at open[barIdx] (at candles[barIdx].start_time <= t_eff_avail)
+      // so post-event reaction inside barIdx NEVER contaminates pre-event drift!
       let preSignedReturnBps: number | null = null;
       if (barIdx >= preBars) {
         const cPrev = Number(candles[barIdx - preBars].close);
-        const cNow = Number(candles[barIdx].close);
-        if (Number.isFinite(cPrev) && cPrev > 0 && Number.isFinite(cNow) && cNow > 0) {
-          preSignedReturnBps = sign * ((cNow - cPrev) / cPrev) * 10_000;
+        const preEndPrice = Number(candles[barIdx].open);
+        if (Number.isFinite(cPrev) && cPrev > 0 && Number.isFinite(preEndPrice) && preEndPrice > 0) {
+          preSignedReturnBps = sign * ((preEndPrice - cPrev) / cPrev) * 10_000;
         }
       }
 

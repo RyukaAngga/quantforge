@@ -51,8 +51,8 @@ export function isMultiTopicLiveblog(item: RawContextItem): boolean {
   }
   const body = item.body ?? '';
   if (body.length > 0) {
-    // Multiple pipe/bullet separators indicate bundled multi-topic summary snippets
-    const separatorMatches = body.match(/(\s\|\s|\s•\s|\s;\s)/g);
+    // Multiple pipe/bullet/semicolon separators indicate bundled multi-topic summary snippets
+    const separatorMatches = body.match(/(\s\|\s|\s•\s|\s?;\s)/g);
     if (separatorMatches !== null && separatorMatches.length >= 2) {
       return true;
     }
@@ -84,13 +84,25 @@ export function classifyWithHeadlineBodyWeighting(
     return { event: headlineOnly, body_only_dampened: false };
   }
 
-  // If headline_weight === 0, fall back to standard full classification
+  // If headline_weight === 0, score body strictly alone (zero headline cross-boundary leakage)
   if (config.headline_weight === 0) {
-    return { event: classifier.classify(item), body_only_dampened: false };
+    const identityEv = classifier.classify(item);
+    const bodyOnly = classifier.classify({ ...item, title: trimmedBody, body: '' });
+    return {
+      event: deepFreeze({
+        ...bodyOnly,
+        context_event_id: identityEv.context_event_id,
+        content_hash: identityEv.content_hash,
+        title: item.title,
+      }),
+      body_only_dampened: false,
+    };
   }
 
+  // Classify headline and body independently to prevent cross-boundary negation & first-match shadowing
+  const identityEv = classifier.classify(item);
   const headEv = classifier.classify({ ...item, body: '' });
-  const fullEv = classifier.classify(item);
+  const bodyEv = classifier.classify({ ...item, title: trimmedBody, body: '' });
 
   const hw = config.headline_weight;
   const bw = config.body_weight;
@@ -100,25 +112,24 @@ export function classifyWithHeadlineBodyWeighting(
     headEv.matched_rules.length === 0 &&
     !headEv.is_policy_leader_speech &&
     headEv.macro_release === null;
-  const bodyInjectedTrigger =
-    fullEv.matched_rules.length > headEv.matched_rules.length ||
-    (fullEv.is_policy_leader_speech && !headEv.is_policy_leader_speech);
-  const bodyOnlyDampened = headlineNeutral && bodyInjectedTrigger;
+  const bodyHasTrigger =
+    bodyEv.matched_rules.length > 0 || bodyEv.is_policy_leader_speech;
+  const bodyOnlyDampened = headlineNeutral && bodyHasTrigger;
 
   const blendedRawSentiment = round6(
-    clamp(hw * headEv.raw_sentiment + bw * fullEv.raw_sentiment, -1, 1),
+    clamp(hw * headEv.raw_sentiment + bw * bodyEv.raw_sentiment, -1, 1),
   );
   const blendedGeoRisk = round6(
-    clamp(hw * headEv.geopolitical_risk_score + bw * fullEv.geopolitical_risk_score, 0, 1),
+    clamp(hw * headEv.geopolitical_risk_score + bw * bodyEv.geopolitical_risk_score, 0, 1),
   );
 
   const blendedEmotions: EmotionProfile = {
-    fear: round6(clamp(hw * headEv.emotions.fear + bw * fullEv.emotions.fear, 0, 1)),
-    greed: round6(clamp(hw * headEv.emotions.greed + bw * fullEv.emotions.greed, 0, 1)),
-    optimism: round6(clamp(hw * headEv.emotions.optimism + bw * fullEv.emotions.optimism, 0, 1)),
-    panic: round6(clamp(hw * headEv.emotions.panic + bw * fullEv.emotions.panic, 0, 1)),
+    fear: round6(clamp(hw * headEv.emotions.fear + bw * bodyEv.emotions.fear, 0, 1)),
+    greed: round6(clamp(hw * headEv.emotions.greed + bw * bodyEv.emotions.greed, 0, 1)),
+    optimism: round6(clamp(hw * headEv.emotions.optimism + bw * bodyEv.emotions.optimism, 0, 1)),
+    panic: round6(clamp(hw * headEv.emotions.panic + bw * bodyEv.emotions.panic, 0, 1)),
     uncertainty: round6(
-      clamp(hw * headEv.emotions.uncertainty + bw * fullEv.emotions.uncertainty, 0, 1),
+      clamp(hw * headEv.emotions.uncertainty + bw * bodyEv.emotions.uncertainty, 0, 1),
     ),
   };
 
@@ -128,29 +139,37 @@ export function classifyWithHeadlineBodyWeighting(
   >;
   for (const asset of ALL_CONTEXT_ASSET_CLASSES) {
     const hImp = headEv.asset_impacts[asset];
-    const fImp = fullEv.asset_impacts[asset];
+    const bImp = bodyEv.asset_impacts[asset];
     blendedImpactsMutable[asset] = {
-      relevance: round6(clamp(hw * hImp.relevance + bw * fImp.relevance, 0, 1)),
+      relevance: round6(clamp(hw * hImp.relevance + bw * bImp.relevance, 0, 1)),
       directional_bias: round6(
-        clamp(hw * hImp.directional_bias + bw * fImp.directional_bias, -1, 1),
+        clamp(hw * hImp.directional_bias + bw * bImp.directional_bias, -1, 1),
       ),
       shock_intensity: round6(
-        clamp(hw * hImp.shock_intensity + bw * fImp.shock_intensity, 0, 1),
+        clamp(hw * hImp.shock_intensity + bw * bImp.shock_intensity, 0, 1),
       ),
     };
   }
   const blendedImpacts: CrossAssetImpactMap = blendedImpactsMutable;
 
-  // Prevent body-only tangents from hijacking category or leader-speech flags when headline dominates
-  const keepHeadlineCategory = bodyOnlyDampened && bw < 0.50;
+  // Whenever headline carries majority weight (bw < 0.50), body tangents CANNOT hijack
+  // category, policy-leader flags, detected leaders, or impact horizon (for both neutral & non-neutral headlines).
+  const keepHeadlineDominance = bw < 0.50;
+  const mergedRules = keepHeadlineDominance
+    ? headEv.matched_rules
+    : [...new Set([...headEv.matched_rules, ...bodyEv.matched_rules])];
 
   const merged: CanonicalContextEvent = {
-    ...fullEv,
-    category: keepHeadlineCategory ? headEv.category : fullEv.category,
-    is_policy_leader_speech: keepHeadlineCategory
+    ...identityEv,
+    category: keepHeadlineDominance ? headEv.category : bodyEv.category,
+    impact_horizon: keepHeadlineDominance ? headEv.impact_horizon : bodyEv.impact_horizon,
+    is_policy_leader_speech: keepHeadlineDominance
       ? headEv.is_policy_leader_speech
-      : fullEv.is_policy_leader_speech,
-    detected_leaders: keepHeadlineCategory ? headEv.detected_leaders : fullEv.detected_leaders,
+      : headEv.is_policy_leader_speech || bodyEv.is_policy_leader_speech,
+    detected_leaders: keepHeadlineDominance
+      ? headEv.detected_leaders
+      : [...new Set([...headEv.detected_leaders, ...bodyEv.detected_leaders])],
+    matched_rules: mergedRules,
     raw_sentiment: blendedRawSentiment,
     emotions: blendedEmotions,
     geopolitical_risk_score: blendedGeoRisk,
