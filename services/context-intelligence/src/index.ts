@@ -29,3 +29,21 @@ export {
   parseRssAtomXml,
   type LocalAdapterOptions,
 } from './intake/LocalContextAdapters.js';
+
+// Phase 7 Bagian 2 — Config, Deduplication, Causal Index, & Exponential-Decay Context Engine
+export {
+  DEFAULT_CONTEXT_ENGINE_CONFIG_PAYLOAD,
+  createContextEngineConfig,
+} from './engine/ContextConfig.js';
+export {
+  deduplicateNarratives,
+  extractHeadlineSignatureTokens,
+  computeJaccardSimilarity,
+  type DeduplicatedNarrativeCluster,
+} from './engine/NarrativeDeduplicator.js';
+export { CausalContextIndex } from './engine/CausalContextIndex.js';
+export {
+  ContextIntelligenceEngine,
+  computeExponentialDecay,
+  resolveHalfLifeUs,
+} from './engine/MarketContextAggregator.js';
