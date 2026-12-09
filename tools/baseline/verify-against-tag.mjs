@@ -46,13 +46,14 @@ export const PROTECTED_FILES = ['AGENTS.md', 'package-lock.json'];
 
 const ALL_PROTECTED_PATHS = [...PROTECTED_ROOTS, ...PROTECTED_FILES];
 
-export const DEFAULT_BASELINE_TAG = 'phase7-accepted';
+export const DEFAULT_BASELINE_TAG = 'phase7.5-accepted';
 
 /**
  * Pinned commit SHA-1 for known immutable baseline tags so accidental or malicious
  * tag re-pointing (`git tag -f`) is detected immediately.
  */
 export const PINNED_TAG_COMMITS = Object.freeze({
+  'phase7.5-accepted': 'e8e65f1d501987c544cd8aae91ad1f28b9153c1e',
   'phase7-accepted': '90916e9d8055c7072b47b90a215e90b029aec11b',
   'phase6.5-accepted': '51eb116b357f0b1ac57f0250d413a44717b95ac1',
   'phase6.1-accepted': 'e1f3e342c1a796e80e4d0602282e6535697ac6de',
