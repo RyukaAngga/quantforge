@@ -105,6 +105,16 @@ export function computeTradeMetrics(
 
 /**
  * Computes time-series metrics over completed candle-close equity observations (§29, §30, §31).
+ *
+ * F-13 Non-Finite Equity Policy:
+ *  - During live simulation, `computeEquityObservation` throws fatal `NON_FINITE_EQUITY` before any
+ *    non-finite observation can be emitted.
+ *  - When `computeTimeSeriesMetrics` receives an externally constructed series containing any
+ *    non-finite `equity_usdt` (`NaN`, `+Infinity`, `-Infinity`):
+ *      1. Path-dependent `max_drawdown` evaluates to `null`.
+ *      2. `cumulative_return` evaluates to `null` if final `equity_usdt` or `initialEquityUsdt` is non-finite / `<= 0`.
+ *      3. `annualized_sharpe` and `annualized_sortino` evaluate to `null` (corrupted equity path never
+ *         yields `NaN`, `±Infinity`, or misleading risk-adjusted ratios).
  */
 export function computeTimeSeriesMetrics(
   equityCurve: readonly EquityObservation[],
@@ -128,7 +138,7 @@ export function computeTimeSeriesMetrics(
       ? normalizeZero((finalEquity - initialEquityUsdt) / initialEquityUsdt)
       : null;
 
-  // Maximum Drawdown (P6-R13, P6-R33): peak_t = max(E_0, E_1, ..., E_t), NOT clamped at 1
+  // Maximum Drawdown (P6-R13, P6-R33, F-13): peak_t = max(E_0, E_1, ..., E_t), NOT clamped at 1
   let peak = initialEquityUsdt;
   let maxDrawdown = 0.0;
   let allFinite = Number.isFinite(initialEquityUsdt) && initialEquityUsdt > 0;
@@ -156,7 +166,7 @@ export function computeTimeSeriesMetrics(
   }
 
   const nValid = validReturns.length;
-  if (nValid < 2) {
+  if (!allFinite || nValid < 2) {
     return {
       cumulative_return: cumulativeReturn,
       max_drawdown: finalMdd,

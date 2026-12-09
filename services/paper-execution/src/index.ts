@@ -6,6 +6,7 @@
  */
 
 export type {
+  AdmissionMode,
   LatencyMode,
   SlippageModelType,
   PositionState,
@@ -20,10 +21,13 @@ export type {
   PaperPosition,
   EquityObservation,
   SimulationIdentity,
+  FoldManifestSetSimulationIdentity,
   TradeMetrics,
   TimeSeriesMetrics,
   SimulationResult,
   SimulationMetadata,
+  SingleModelSimulationRunInput,
+  FoldManifestSetSimulationRunInput,
   SimulationRunInput,
   SimulationRunOutput,
 } from './types.js';

@@ -625,6 +625,7 @@ export function runFlatExpandingWalkForward(msg, onProgress) {
     fold_count: schedule.length,
     evaluated_fold_count: evaluatedFoldCount,
     fold_manifest_hash: manifest.fold_manifest_hash,
+    manifest,
     predictions_sha256: predictionsSha256,
     coverage_partition_valid: coveragePartitionValid,
     classification_metrics: classificationMetrics,

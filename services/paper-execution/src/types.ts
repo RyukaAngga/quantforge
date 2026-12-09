@@ -9,13 +9,15 @@
  */
 
 import type { CanonicalCandleEvent } from '@quantforge/event-schema';
-import type { TargetHorizon } from '@quantforge/statistical-engine';
+import type { FoldManifest, TargetHorizon } from '@quantforge/statistical-engine';
 import type {
   FeatureSnapshotResolver,
   ResearchSignal,
   SignalDirection,
   SignalThresholdConfig,
 } from '@quantforge/signal-engine';
+
+export type AdmissionMode = 'SINGLE_MODEL' | 'FOLD_MANIFEST_SET';
 
 export type LatencyMode = 'ZERO_LATENCY' | 'FIXED_LATENCY' | 'UNIFORM_JITTER';
 
@@ -36,7 +38,14 @@ export type AdmissionRejectionReason =
   | 'INVALID_FEATURE_SNAPSHOT_REFERENCE'
   | 'INVALID_DATASET_LINEAGE'
   | 'FEATURE_CANDLE_MISALIGNMENT'
-  | 'INVALID_DATA_LINEAGE';
+  | 'INVALID_DATA_LINEAGE'
+  | 'FOLD_VALIDITY_FOLD_MANIFEST_DIRECTION_MISMATCH'
+  | 'FOLD_VALIDITY_FOLD_MANIFEST_HORIZON_MISMATCH'
+  | 'FOLD_VALIDITY_NO_COVERING_FOLD'
+  | 'FOLD_VALIDITY_AMBIGUOUS_OVERLAPPING_FOLD'
+  | 'FOLD_VALIDITY_FOLD_NOT_EVALUATED'
+  | 'FOLD_VALIDITY_MODEL_ID_MISMATCH_FOR_FOLD'
+  | 'FOLD_VALIDITY_DECISION_TIMESTAMP_OUT_OF_FOLD_WINDOW';
 
 /**
  * Canonical payload for execution_config_hash (§22b / P6-R62).
@@ -155,7 +164,7 @@ export interface EquityObservation {
 }
 
 /**
- * Deterministic SimulationIdentity (§22 / P6-R44, P6-R61).
+ * Deterministic SimulationIdentity (§22 / P6-R44, P6-R61) for SINGLE_MODEL mode.
  * logistic_model_id and ridge_model_id are strictly required non-null strings.
  */
 export interface SimulationIdentity {
@@ -164,6 +173,20 @@ export interface SimulationIdentity {
   readonly execution_config_hash: string;
   readonly logistic_model_id: string;
   readonly ridge_model_id: string;
+  readonly simulation_seed: number;
+  readonly signal_config_hash: string;
+}
+
+/**
+ * Deterministic SimulationIdentity for Phase 6.1 FOLD_MANIFEST_SET multi-fold admission mode.
+ * Binds fold_manifest_set_hash (canonical SHA-256 over all sorted FoldManifests).
+ */
+export interface FoldManifestSetSimulationIdentity {
+  readonly admission_mode: 'FOLD_MANIFEST_SET';
+  readonly dataset_identity: string;
+  readonly signal_manifest_hash: string;
+  readonly execution_config_hash: string;
+  readonly fold_manifest_set_hash: string;
   readonly simulation_seed: number;
   readonly signal_config_hash: string;
 }
@@ -189,18 +212,23 @@ export interface TimeSeriesMetrics {
  * Contains ZERO wall-clock metadata.
  */
 export interface SimulationResult {
+  readonly admission_mode: AdmissionMode;
+  readonly fold_manifest_set_hash: string | null;
   readonly simulation_identity_hash: string;
   readonly signal_manifest_hash: string;
   readonly dataset_identity: string;
   readonly execution_config_hash: string;
   readonly signal_config_hash: string;
-  readonly logistic_model_id: string;
-  readonly ridge_model_id: string;
+  readonly logistic_model_id: string | null;
+  readonly ridge_model_id: string | null;
   readonly simulation_seed: number;
 
   readonly total_signals: number;
   readonly eligible_signals: number;
   readonly rejected_signals: number;
+  readonly builder_rejected_signals: number;
+  readonly admission_rejected_signals: number;
+  readonly admission_rejection_reasons: Readonly<Record<string, AdmissionRejectionReason>>;
   readonly executed_positions: number;
   readonly expired_execution_requests: number;
   readonly closed_positions: number;
@@ -219,7 +247,8 @@ export interface SimulationMetadata {
   readonly host_info?: string;
 }
 
-export interface SimulationRunInput {
+export interface SingleModelSimulationRunInput {
+  readonly admission_mode?: 'SINGLE_MODEL';
   readonly candles: readonly CanonicalCandleEvent[];
   readonly signals: readonly ResearchSignal[];
   readonly dataset_identity: string;
@@ -228,6 +257,20 @@ export interface SimulationRunInput {
   readonly ridge_model_id: string;
   readonly resolver?: FeatureSnapshotResolver;
 }
+
+export interface FoldManifestSetSimulationRunInput {
+  readonly admission_mode: 'FOLD_MANIFEST_SET';
+  readonly fold_manifests: readonly FoldManifest[];
+  readonly candles: readonly CanonicalCandleEvent[];
+  readonly signals: readonly ResearchSignal[];
+  readonly dataset_identity: string;
+  readonly signal_config_hash: string;
+  readonly resolver?: FeatureSnapshotResolver;
+}
+
+export type SimulationRunInput =
+  | SingleModelSimulationRunInput
+  | FoldManifestSetSimulationRunInput;
 
 export interface SimulationRunOutput {
   readonly result: Readonly<SimulationResult>;
