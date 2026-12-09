@@ -1,0 +1,17 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "outDir": "./dist",
+    "rootDir": "./src"
+  },
+  "include": ["src/**/*"],
+  "references": [
+    { "path": "../../packages/event-schema" },
+    { "path": "../feature-engine" },
+    { "path": "../statistical-engine" },
+    { "path": "../signal-engine" },
+    { "path": "../paper-execution" },
+    { "path": "../strategy-lab" },
+    { "path": "../context-intelligence" }
+  ]
+}
