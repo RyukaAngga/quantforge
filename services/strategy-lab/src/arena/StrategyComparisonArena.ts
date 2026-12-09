@@ -40,8 +40,14 @@ import type {
   ConfluencePairMetrics,
   CostHorizonSweepEntry,
   CostHorizonSweepReport,
+  MultipleTestingFamilySummary,
   TradingStrategy,
 } from '../strategy/types.js';
+import {
+  computeBenjaminiHochbergQValues,
+  evaluateDeflatedSharpe,
+  type DeflatedSharpeEvaluation,
+} from './MultipleTestingStats.js';
 
 interface BarSignalEntry {
   readonly direction: SignalDirection;
@@ -70,12 +76,17 @@ function buildBarSignalMap(
   return byBar;
 }
 
-function computeConfluencePair(
+interface RawConfluencePairResult {
+  readonly base: Omit<ConfluencePairMetrics, 'agreed_multiple_testing'>;
+  readonly agreedReturns: readonly number[];
+}
+
+function computeConfluencePairRaw(
   strategyAId: string,
   mapA: ReadonlyMap<number, BarSignalEntry>,
   strategyBId: string,
   mapB: ReadonlyMap<number, BarSignalEntry>,
-): Readonly<ConfluencePairMetrics> {
+): RawConfluencePairResult {
   const unionBars = new Set<number>();
   for (const k of mapA.keys()) unionBars.add(k);
   for (const k of mapB.keys()) unionBars.add(k);
@@ -91,6 +102,7 @@ function computeConfluencePair(
   let agreedClosed = 0;
   let agreedWins = 0;
   let agreedRetSum = 0;
+  const agreedReturns: number[] = [];
 
   let aOnlyClosed = 0;
   let aOnlyRetSum = 0;
@@ -111,6 +123,7 @@ function computeConfluencePair(
         if (ret !== null) {
           agreedClosed++;
           agreedRetSum += ret;
+          agreedReturns.push(ret);
           if (ret > 0) agreedWins++;
         }
       } else {
@@ -134,32 +147,59 @@ function computeConfluencePair(
   const unionActive = sortedBars.length;
   const agreedBars = bothLong + bothShort;
 
-  return deepFreeze({
-    strategy_a_id: strategyAId,
-    strategy_b_id: strategyBId,
-    both_long_bars: bothLong,
-    both_short_bars: bothShort,
-    conflict_bars: conflict,
-    only_a_bars: onlyA,
-    only_b_bars: onlyB,
-    union_active_bars: unionActive,
-    agreement_rate: unionActive > 0 ? normalizeZero(agreedBars / unionActive) : null,
-    agreed_closed_trades: agreedClosed,
-    agreed_win_rate: agreedClosed > 0 ? normalizeZero(agreedWins / agreedClosed) : null,
-    agreed_avg_net_return_bps:
-      agreedClosed > 0 ? normalizeZero((agreedRetSum / agreedClosed) * 10_000) : null,
-    a_only_closed_trades: aOnlyClosed,
-    a_only_avg_net_return_bps:
-      aOnlyClosed > 0 ? normalizeZero((aOnlyRetSum / aOnlyClosed) * 10_000) : null,
-    b_only_closed_trades: bOnlyClosed,
-    b_only_avg_net_return_bps:
-      bOnlyClosed > 0 ? normalizeZero((bOnlyRetSum / bOnlyClosed) * 10_000) : null,
-  });
+  return {
+    base: {
+      strategy_a_id: strategyAId,
+      strategy_b_id: strategyBId,
+      both_long_bars: bothLong,
+      both_short_bars: bothShort,
+      conflict_bars: conflict,
+      only_a_bars: onlyA,
+      only_b_bars: onlyB,
+      union_active_bars: unionActive,
+      agreement_rate: unionActive > 0 ? normalizeZero(agreedBars / unionActive) : null,
+      agreed_closed_trades: agreedClosed,
+      agreed_win_rate: agreedClosed > 0 ? normalizeZero(agreedWins / agreedClosed) : null,
+      agreed_avg_net_return_bps:
+        agreedClosed > 0 ? normalizeZero((agreedRetSum / agreedClosed) * 10_000) : null,
+      a_only_closed_trades: aOnlyClosed,
+      a_only_avg_net_return_bps:
+        aOnlyClosed > 0 ? normalizeZero((aOnlyRetSum / aOnlyClosed) * 10_000) : null,
+      b_only_closed_trades: bOnlyClosed,
+      b_only_avg_net_return_bps:
+        bOnlyClosed > 0 ? normalizeZero((bOnlyRetSum / bOnlyClosed) * 10_000) : null,
+    },
+    agreedReturns,
+  };
+}
+
+function extractClosedNetReturns(positions: readonly Readonly<PaperPosition>[]): readonly number[] {
+  const rets: number[] = [];
+  for (const p of positions) {
+    if (p.exit_candle_index !== null && p.net_return !== null) {
+      rets.push(p.net_return);
+    }
+  }
+  return rets;
+}
+
+function computeSampleVariance(values: readonly number[]): number {
+  if (values.length < 2) return 0.25; // Conservative fallback variance when < 2 finite trials
+  let mean = 0;
+  for (const v of values) mean += v;
+  mean /= values.length;
+  let sq = 0;
+  for (const v of values) {
+    const d = v - mean;
+    sq += d * d;
+  }
+  const variance = sq / (values.length - 1);
+  return variance > 1e-12 ? variance : 0.25;
 }
 
 function compareLeaderboardEntries(
-  a: Omit<ArenaStrategyResult, 'rank'>,
-  b: Omit<ArenaStrategyResult, 'rank'>,
+  a: Omit<ArenaStrategyResult, 'rank' | 'multiple_testing'>,
+  b: Omit<ArenaStrategyResult, 'rank' | 'multiple_testing'>,
 ): number {
   const pnlDiff =
     b.simulation_result.trade_metrics.net_pnl_usdt -
@@ -218,7 +258,7 @@ export class StrategyComparisonArena {
     });
     const paperEngine = new PaperExecutionEngine(execConfig);
 
-    const unsortedEntries: Omit<ArenaStrategyResult, 'rank'>[] = [];
+    const unsortedEntries: Omit<ArenaStrategyResult, 'rank' | 'multiple_testing'>[] = [];
     const barMapsById = new Map<string, ReadonlyMap<number, BarSignalEntry>>();
 
     for (const strategy of input.strategies) {
@@ -308,25 +348,114 @@ export class StrategyComparisonArena {
     }
 
     unsortedEntries.sort(compareLeaderboardEntries);
-    const leaderboard: Readonly<ArenaStrategyResult>[] = unsortedEntries.map((entry, idx) =>
-      deepFreeze({
-        rank: idx + 1,
-        ...entry,
-      }),
-    );
 
     // Pairwise Confluence Matrix in canonical UTF-16 strategy_id order
     const canonicalIds = [...barMapsById.keys()].sort(compareIdentifier);
-    const confluenceMatrix: Readonly<ConfluencePairMetrics>[] = [];
+    const rawConfluencePairs: RawConfluencePairResult[] = [];
     for (let i = 0; i < canonicalIds.length; i++) {
       for (let j = i + 1; j < canonicalIds.length; j++) {
         const idA = canonicalIds[i];
         const idB = canonicalIds[j];
-        confluenceMatrix.push(
-          computeConfluencePair(idA, barMapsById.get(idA)!, idB, barMapsById.get(idB)!),
+        rawConfluencePairs.push(
+          computeConfluencePairRaw(idA, barMapsById.get(idA)!, idB, barMapsById.get(idB)!),
         );
       }
     }
+
+    // Honest Multiple-Hypothesis Testing Correction (Bailey & Lopez de Prado DSR + Bonferroni + BH-FDR):
+    // N_trials counts EVERY base strategy/track + EVERY confluence pair + any prior_trials_count!
+    const priorTrials = input.prior_trials_count ?? 0;
+    if (!Number.isSafeInteger(priorTrials) || priorTrials < 0) {
+      throw new Error(
+        `INVALID_PRIOR_TRIALS: prior_trials_count must be an integer >= 0 (received: ${String(priorTrials)})`,
+      );
+    }
+    const baseStrategyTrials = unsortedEntries.length;
+    const confluencePairTrials = rawConfluencePairs.length;
+    const totalTrialsEvaluated = Math.max(1, baseStrategyTrials + confluencePairTrials + priorTrials);
+
+    const strategyReturnArrays = unsortedEntries.map((e) =>
+      extractClosedNetReturns(e.simulation_result.positions),
+    );
+    const allTrialSharpes: number[] = [];
+    for (const rets of [...strategyReturnArrays, ...rawConfluencePairs.map((p) => p.agreedReturns)]) {
+      const pre = evaluateDeflatedSharpe({
+        trade_returns: rets,
+        n_trials: 1,
+        trial_sharpe_variance: 0,
+      });
+      if (pre.per_trade_sharpe !== null) {
+        allTrialSharpes.push(pre.per_trade_sharpe);
+      }
+    }
+    const crossTrialSharpeVariance = normalizeZero(computeSampleVariance(allTrialSharpes));
+
+    const prelimStratMt = strategyReturnArrays.map((rets) =>
+      evaluateDeflatedSharpe({
+        trade_returns: rets,
+        n_trials: totalTrialsEvaluated,
+        trial_sharpe_variance: crossTrialSharpeVariance,
+      }),
+    );
+    const prelimPairMt = rawConfluencePairs.map((p) =>
+      evaluateDeflatedSharpe({
+        trade_returns: p.agreedReturns,
+        n_trials: totalTrialsEvaluated,
+        trial_sharpe_variance: crossTrialSharpeVariance,
+      }),
+    );
+
+    const combinedRawP = [
+      ...prelimStratMt.map((m) => m.raw_p_value),
+      ...prelimPairMt.map((m) => m.raw_p_value),
+    ];
+    const combinedBhQ = computeBenjaminiHochbergQValues(combinedRawP, totalTrialsEvaluated);
+
+    const finalizeMt = (
+      mt: Readonly<DeflatedSharpeEvaluation>,
+      qVal: number | null,
+    ): Readonly<DeflatedSharpeEvaluation> =>
+      deepFreeze({
+        ...mt,
+        bh_fdr_q_value: qVal,
+        survives_multiple_testing:
+          mt.sample_size_trades >= 30 &&
+          mt.deflated_sharpe_ratio !== null &&
+          mt.deflated_sharpe_ratio >= 0.95 &&
+          qVal !== null &&
+          qVal <= 0.05,
+      });
+
+    let strategiesSurviving = 0;
+    const leaderboard: Readonly<ArenaStrategyResult>[] = unsortedEntries.map((entry, idx) => {
+      const mt = finalizeMt(prelimStratMt[idx], combinedBhQ[idx]);
+      if (mt.survives_multiple_testing) strategiesSurviving++;
+      return deepFreeze({
+        rank: idx + 1,
+        ...entry,
+        multiple_testing: mt,
+      });
+    });
+
+    let pairsSurviving = 0;
+    const confluenceMatrix: Readonly<ConfluencePairMetrics>[] = rawConfluencePairs.map((raw, idx) => {
+      const mt = finalizeMt(prelimPairMt[idx], combinedBhQ[unsortedEntries.length + idx]);
+      if (mt.survives_multiple_testing) pairsSurviving++;
+      return deepFreeze({
+        ...raw.base,
+        agreed_multiple_testing: mt,
+      });
+    });
+
+    const multipleTestingSummary: Readonly<MultipleTestingFamilySummary> = deepFreeze({
+      base_strategy_trials: baseStrategyTrials,
+      confluence_pair_trials: confluencePairTrials,
+      prior_trials_count: priorTrials,
+      total_trials_evaluated: totalTrialsEvaluated,
+      cross_trial_sharpe_variance: crossTrialSharpeVariance,
+      strategies_surviving_multiple_testing: strategiesSurviving,
+      confluence_pairs_surviving_multiple_testing: pairsSurviving,
+    });
 
     const firstCandle = input.candles[0];
     const hashPayload = {
@@ -337,11 +466,13 @@ export class StrategyComparisonArena {
       horizon: input.horizon,
       indicator_config_hash: indicatorEngine.config.indicator_config_hash,
       execution_config_hash: execConfig.execution_config_hash,
+      multiple_testing_summary: multipleTestingSummary,
       leaderboard_summary: leaderboard.map((e) => ({
         rank: e.rank,
         strategy_id: e.strategy_id,
         strategy_config_hash: e.strategy_config_hash,
         simulation_result_hash: e.simulation_result_hash,
+        multiple_testing: e.multiple_testing,
       })),
       confluence_matrix: confluenceMatrix,
     };
@@ -358,6 +489,7 @@ export class StrategyComparisonArena {
       execution_config_hash: execConfig.execution_config_hash,
       leaderboard,
       confluence_matrix: confluenceMatrix,
+      multiple_testing_summary: multipleTestingSummary,
       comparison_report_hash: comparisonReportHash,
     });
   }

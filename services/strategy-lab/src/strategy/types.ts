@@ -15,6 +15,7 @@ import type {
   SimulationRunOutput,
 } from '@quantforge/paper-execution';
 import type { IndicatorConfigOptions, IndicatorSnapshot } from '../types.js';
+import type { DeflatedSharpeEvaluation } from '../arena/MultipleTestingStats.js';
 
 export type MarketAssetClass = 'CRYPTO' | 'XAUUSD_GOLD' | 'FOREX' | 'EQUITIES' | 'MULTI_ASSET';
 
@@ -128,6 +129,7 @@ export interface ArenaStrategyResult {
   readonly simulation_result: Readonly<SimulationResult>;
   readonly simulation_result_hash: string;
   readonly run_output: Readonly<SimulationRunOutput>;
+  readonly multiple_testing: Readonly<DeflatedSharpeEvaluation>;
 }
 
 /**
@@ -153,6 +155,18 @@ export interface ConfluencePairMetrics {
   readonly a_only_avg_net_return_bps: number | null;
   readonly b_only_closed_trades: number;
   readonly b_only_avg_net_return_bps: number | null;
+  readonly agreed_multiple_testing: Readonly<DeflatedSharpeEvaluation>;
+}
+
+export interface MultipleTestingFamilySummary {
+  readonly base_strategy_trials: number;
+  readonly confluence_pair_trials: number;
+  readonly prior_trials_count: number;
+  /** Honest total trials N = base_strategy_trials + confluence_pair_trials + prior_trials_count. */
+  readonly total_trials_evaluated: number;
+  readonly cross_trial_sharpe_variance: number;
+  readonly strategies_surviving_multiple_testing: number;
+  readonly confluence_pairs_surviving_multiple_testing: number;
 }
 
 export interface ComparisonArenaInput {
@@ -164,6 +178,8 @@ export interface ComparisonArenaInput {
   readonly execution_config?: ExecutionConfigOptions;
   readonly indicator_config?: IndicatorConfigOptions;
   readonly min_cooldown_bars?: number;
+  /** Additional prior candidate/parameter trials tested outside this call (honest DSR penalty). */
+  readonly prior_trials_count?: number;
 }
 
 export interface ComparisonReport {
@@ -176,6 +192,7 @@ export interface ComparisonReport {
   readonly execution_config_hash: string;
   readonly leaderboard: readonly Readonly<ArenaStrategyResult>[];
   readonly confluence_matrix: readonly Readonly<ConfluencePairMetrics>[];
+  readonly multiple_testing_summary: Readonly<MultipleTestingFamilySummary>;
   readonly comparison_report_hash: string;
 }
 
