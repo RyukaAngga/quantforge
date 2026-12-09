@@ -9,12 +9,12 @@
     "infra/*"
   ],
   "scripts": {
-    "build": "tsc -b packages/event-schema packages/domain packages/config packages/logging services/market-data services/market-state services/feature-engine services/pattern-engine services/statistical-engine infra/postgres services/signal-engine services/paper-execution services/strategy-lab services/context-intelligence services/live-market-adapter",
-    "clean": "tsc -b --clean packages/event-schema packages/domain packages/config packages/logging services/market-data services/market-state services/feature-engine services/pattern-engine services/statistical-engine infra/postgres services/signal-engine services/paper-execution services/strategy-lab services/context-intelligence services/live-market-adapter",
+    "build": "tsc -b packages/event-schema packages/domain packages/config packages/logging services/market-data services/market-state services/feature-engine services/pattern-engine services/statistical-engine infra/postgres services/signal-engine services/paper-execution services/strategy-lab services/context-intelligence services/live-market-adapter services/context-fusion",
+    "clean": "tsc -b --clean packages/event-schema packages/domain packages/config packages/logging services/market-data services/market-state services/feature-engine services/pattern-engine services/statistical-engine infra/postgres services/signal-engine services/paper-execution services/strategy-lab services/context-intelligence services/live-market-adapter services/context-fusion",
     "test": "vitest run",
     "test:perf:phase4_1": "node tests/phase4_1/phase4_1-perf.mjs",
     "test:watch": "vitest",
-    "typecheck": "tsc -b packages/event-schema packages/domain packages/config packages/logging services/market-data services/market-state services/feature-engine services/pattern-engine services/statistical-engine infra/postgres services/signal-engine services/paper-execution services/strategy-lab services/context-intelligence services/live-market-adapter",
+    "typecheck": "tsc -b packages/event-schema packages/domain packages/config packages/logging services/market-data services/market-state services/feature-engine services/pattern-engine services/statistical-engine infra/postgres services/signal-engine services/paper-execution services/strategy-lab services/context-intelligence services/live-market-adapter services/context-fusion",
     "lint": "eslint \"{packages,services,infra,tests}/**/*.ts\""
   },
   "devDependencies": {
