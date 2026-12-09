@@ -22,6 +22,7 @@ export const PROTECTED_ROOTS = [
   'services/statistical-engine',
   'services/signal-engine',
   'services/paper-execution',
+  'services/strategy-lab',
   'tests/phase1',
   'tests/phase2',
   'tests/phase3',
@@ -32,6 +33,7 @@ export const PROTECTED_ROOTS = [
   'tests/phase5_2b',
   'tests/phase6',
   'tests/phase6_1',
+  'tests/phase6_5',
   'docs',
   '.agents',
 ];
