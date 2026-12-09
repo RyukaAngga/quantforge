@@ -1,0 +1,23 @@
+{
+  "name": "@quantforge/context-replay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@quantforge/event-schema": "0.1.0",
+    "@quantforge/statistical-engine": "0.1.0",
+    "@quantforge/signal-engine": "0.1.0",
+    "@quantforge/paper-execution": "0.1.0",
+    "@quantforge/strategy-lab": "0.1.0",
+    "@quantforge/context-intelligence": "0.1.0",
+    "@quantforge/context-fusion": "0.1.0"
+  }
+}
