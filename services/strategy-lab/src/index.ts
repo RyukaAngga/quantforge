@@ -3,6 +3,7 @@
  */
 
 export * from './types.js';
+export * from './strategy/types.js';
 export {
   DEFAULT_INDICATOR_CONFIG_PAYLOAD,
   createIndicatorConfig,
@@ -46,3 +47,36 @@ export {
   CmfCalculator,
 } from './indicators/VolumeFlowIndicators.js';
 export { TechnicalIndicatorEngine } from './indicators/TechnicalIndicatorEngine.js';
+
+// Phase 6.5 Bagian 2 — Strategy DSL, Built-in Legendary/Institutional Strategies, Presets, Adapter, Arena
+export {
+  TurtleDonchianBreakoutStrategy,
+  TtmSqueezeMomentumStrategy,
+  VwapInstitutionalPullbackStrategy,
+  IchimokuKumoBreakoutStrategy,
+  SupertrendAdxMacdConfluenceStrategy,
+  SessionLiquiditySweepStrategy,
+  ConnorsRsiBollingerMeanReversionStrategy,
+  CompositeRuleStrategy,
+  DeterministicRandomBaselineStrategy,
+  createDefaultInstitutionalStrategySuite,
+  type TurtleDonchianOptions,
+  type TtmSqueezeOptions,
+  type VwapPullbackOptions,
+  type IchimokuBreakoutOptions,
+  type SupertrendCtaOptions,
+  type LiquiditySweepOptions,
+  type ConnorsMeanReversionOptions,
+  type RandomBaselineOptions,
+} from './strategy/BuiltInStrategies.js';
+export {
+  MARKET_EXECUTION_PRESETS,
+  createMarketExecutionConfig,
+  type MarketPresetName,
+  type MarketPresetSpec,
+} from './adapter/MarketExecutionPresets.js';
+export {
+  generateStrategySignals,
+  type StrategySignalAdaptationResult,
+} from './adapter/StrategyToSignalAdapter.js';
+export { StrategyComparisonArena } from './arena/StrategyComparisonArena.js';
