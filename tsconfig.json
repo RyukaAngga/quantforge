@@ -32,6 +32,7 @@
     { "path": "services/signal-engine" },
     { "path": "services/paper-execution" },
     { "path": "services/strategy-lab" },
-    { "path": "services/context-intelligence" }
+    { "path": "services/context-intelligence" },
+    { "path": "services/live-market-adapter" }
   ]
 }
