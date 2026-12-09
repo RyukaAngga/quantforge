@@ -6,8 +6,19 @@
  * and serves O(log N) causal range queries that STRICTLY enforce available_timestamp_us <= t.
  */
 
-import { compareIdentifier } from '@quantforge/signal-engine';
+import { compareIdentifier, deepFreeze } from '@quantforge/signal-engine';
 import type { CanonicalContextEvent } from '../types.js';
+
+export interface SilentHeadlineRevisionRecord {
+  readonly source: string;
+  readonly external_id: string;
+  readonly original_event_id: string;
+  readonly revised_event_id: string;
+  readonly original_available_timestamp_us: number;
+  readonly revised_available_timestamp_us: number;
+  readonly original_content_hash: string;
+  readonly revised_content_hash: string;
+}
 
 function compareCanonicalEvents(
   a: CanonicalContextEvent,
@@ -20,6 +31,8 @@ function compareCanonicalEvents(
 
 export class CausalContextIndex {
   private readonly byId = new Map<string, Readonly<CanonicalContextEvent>>();
+  private readonly latestByExternalKey = new Map<string, Readonly<CanonicalContextEvent>>();
+  private readonly revisions: Readonly<SilentHeadlineRevisionRecord>[] = [];
   private sortedEvents: Readonly<CanonicalContextEvent>[] = [];
   private isDirty = false;
 
@@ -33,6 +46,33 @@ export class CausalContextIndex {
       }
       return; // Idempotent re-ingest of identical event
     }
+
+    // Silent Headline Revision Guard: detect changed content sharing (source, external_id)
+    if (event.external_id !== null && event.external_id.length > 0) {
+      const extKey = `${event.source}::${event.external_id}`;
+      const prior = this.latestByExternalKey.get(extKey);
+      if (prior !== undefined && prior.content_hash !== event.content_hash) {
+        if (event.available_timestamp_us < prior.available_timestamp_us) {
+          throw new Error(
+            `INVALID_REVISION_CAUSALITY: revised headline for (${extKey}) has available_timestamp_us (${event.available_timestamp_us}) earlier than original (${prior.available_timestamp_us})`,
+          );
+        }
+        this.revisions.push(
+          deepFreeze({
+            source: event.source,
+            external_id: event.external_id,
+            original_event_id: prior.context_event_id,
+            revised_event_id: event.context_event_id,
+            original_available_timestamp_us: prior.available_timestamp_us,
+            revised_available_timestamp_us: event.available_timestamp_us,
+            original_content_hash: prior.content_hash,
+            revised_content_hash: event.content_hash,
+          }),
+        );
+      }
+      this.latestByExternalKey.set(extKey, event);
+    }
+
     this.byId.set(event.context_event_id, event);
     this.isDirty = true;
   }
@@ -47,8 +87,14 @@ export class CausalContextIndex {
     return this.byId.size;
   }
 
+  public get detectedRevisions(): readonly Readonly<SilentHeadlineRevisionRecord>[] {
+    return [...this.revisions];
+  }
+
   public clear(): void {
     this.byId.clear();
+    this.latestByExternalKey.clear();
+    this.revisions.length = 0;
     this.sortedEvents = [];
     this.isDirty = false;
   }

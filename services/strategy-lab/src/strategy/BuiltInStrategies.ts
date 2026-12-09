@@ -217,6 +217,8 @@ export interface VwapPullbackOptions {
   readonly max_rsi_long?: number;
   readonly min_rsi_short?: number;
   readonly max_rsi_short?: number;
+  /** Abstain if bar-to-bar gap exceeds max_bar_gap_multiplier * candle duration (guards weekend/halt gaps). */
+  readonly max_bar_gap_multiplier?: number;
 }
 
 export class VwapInstitutionalPullbackStrategy implements TradingStrategy {
@@ -229,6 +231,7 @@ export class VwapInstitutionalPullbackStrategy implements TradingStrategy {
   private readonly maxRsiLong: number;
   private readonly minRsiShort: number;
   private readonly maxRsiShort: number;
+  private readonly maxBarGapMultiplier: number;
 
   constructor(options?: VwapPullbackOptions) {
     this.maxDevPct = options?.max_vwap_deviation_pct ?? 0.35;
@@ -236,6 +239,7 @@ export class VwapInstitutionalPullbackStrategy implements TradingStrategy {
     this.maxRsiLong = options?.max_rsi_long ?? 68;
     this.minRsiShort = options?.min_rsi_short ?? 32;
     this.maxRsiShort = options?.max_rsi_short ?? 58;
+    this.maxBarGapMultiplier = options?.max_bar_gap_multiplier ?? 5;
 
     this.metadata = deepFreeze({
       strategy_id: 'vwap_institutional_pullback',
@@ -252,6 +256,7 @@ export class VwapInstitutionalPullbackStrategy implements TradingStrategy {
       max_rsi_long: this.maxRsiLong,
       min_rsi_short: this.minRsiShort,
       max_rsi_short: this.maxRsiShort,
+      max_bar_gap_multiplier: this.maxBarGapMultiplier,
     });
     this.strategy_config_hash = computeStrategyHash(this.metadata, { ...this.config });
   }
@@ -260,6 +265,14 @@ export class VwapInstitutionalPullbackStrategy implements TradingStrategy {
     const curr = ctx.indicators;
     const open = Number(ctx.candle.open);
     const close = curr.close;
+
+    if (ctx.prev_candle !== null) {
+      const barDurationUs = Math.max(1, ctx.candle.end_time - ctx.candle.start_time);
+      const elapsedUs = ctx.candle.end_time - ctx.prev_candle.end_time;
+      if (elapsedUs > barDurationUs * this.maxBarGapMultiplier) {
+        return abstain('SESSION_OR_WEEKEND_GAP_GUARD');
+      }
+    }
 
     if (
       curr.session_vwap.vwap === null ||
@@ -508,6 +521,8 @@ export interface LiquiditySweepOptions {
   readonly oversold_rsi?: number;
   readonly overbought_rsi?: number;
   readonly min_wick_to_body_ratio?: number;
+  /** Abstain if bar-to-bar gap exceeds max_bar_gap_multiplier * candle duration (guards weekend/halt gaps). */
+  readonly max_bar_gap_multiplier?: number;
 }
 
 export class SessionLiquiditySweepStrategy implements TradingStrategy {
@@ -520,6 +535,7 @@ export class SessionLiquiditySweepStrategy implements TradingStrategy {
   private readonly oversoldRsi: number;
   private readonly overboughtRsi: number;
   private readonly minWickRatio: number;
+  private readonly maxBarGapMultiplier: number;
 
   constructor(options?: LiquiditySweepOptions) {
     this.startHour = options?.session_start_utc_hour ?? 0;
@@ -527,6 +543,7 @@ export class SessionLiquiditySweepStrategy implements TradingStrategy {
     this.oversoldRsi = options?.oversold_rsi ?? 35;
     this.overboughtRsi = options?.overbought_rsi ?? 65;
     this.minWickRatio = options?.min_wick_to_body_ratio ?? 1.0;
+    this.maxBarGapMultiplier = options?.max_bar_gap_multiplier ?? 5;
 
     this.metadata = deepFreeze({
       strategy_id: 'session_liquidity_sweep_smc',
@@ -543,6 +560,7 @@ export class SessionLiquiditySweepStrategy implements TradingStrategy {
       oversold_rsi: this.oversoldRsi,
       overbought_rsi: this.overboughtRsi,
       min_wick_to_body_ratio: this.minWickRatio,
+      max_bar_gap_multiplier: this.maxBarGapMultiplier,
     });
     this.strategy_config_hash = computeStrategyHash(this.metadata, { ...this.config });
   }
@@ -552,6 +570,14 @@ export class SessionLiquiditySweepStrategy implements TradingStrategy {
     const curr = ctx.indicators;
     if (!prev || !prev.donchian || curr.rsi === null) {
       return abstain('WARMUP');
+    }
+
+    if (ctx.prev_candle !== null) {
+      const barDurationUs = Math.max(1, ctx.candle.end_time - ctx.candle.start_time);
+      const elapsedUs = ctx.candle.end_time - ctx.prev_candle.end_time;
+      if (elapsedUs > barDurationUs * this.maxBarGapMultiplier) {
+        return abstain('SESSION_OR_WEEKEND_GAP_GUARD');
+      }
     }
 
     const hour = utcHourOf(curr.timestamp_us);

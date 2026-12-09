@@ -13,6 +13,7 @@ export {
   ASSET_KEYWORD_GROUPS,
   NEGATION_TOKENS,
   INTENSIFIER_TOKENS,
+  NON_MARKET_EXCLUSION_PATTERNS,
 } from './nlp/FinancialLexicon.js';
 export {
   DeterministicContextClassifier,
@@ -24,6 +25,9 @@ export {
   parseUtcTimestampToUs,
 } from './intake/UtcTimestampParser.js';
 export {
+  DEFAULT_JSONL_AVAILABILITY_LAG_US,
+  DEFAULT_CALENDAR_AVAILABILITY_LAG_US,
+  DEFAULT_RSS_AVAILABILITY_LAG_US,
   parseJsonlContextArchive,
   parseEconomicCalendarCsv,
   parseRssAtomXml,
@@ -41,9 +45,13 @@ export {
   computeJaccardSimilarity,
   type DeduplicatedNarrativeCluster,
 } from './engine/NarrativeDeduplicator.js';
-export { CausalContextIndex } from './engine/CausalContextIndex.js';
+export {
+  CausalContextIndex,
+  type SilentHeadlineRevisionRecord,
+} from './engine/CausalContextIndex.js';
 export {
   ContextIntelligenceEngine,
   computeExponentialDecay,
   resolveHalfLifeUs,
+  type CandleSnapshotAlignmentOptions,
 } from './engine/MarketContextAggregator.js';

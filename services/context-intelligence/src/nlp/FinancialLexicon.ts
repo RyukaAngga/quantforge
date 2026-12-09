@@ -142,6 +142,18 @@ export const POLICY_LEADER_PATTERNS: readonly LeaderPattern[] = Object.freeze([
 export const SPEECH_VERB_REGEX =
   /\b(speech|speaks|spoke|remarks|testimony|testifies|press\s+conference|announces|announced|warns|warned|signals|signaled|says|said|vows|threatens|threatened|statement|pidato|berpidato|menyatakan|mengumumkan|memperingatkan|sinyal)\b/i;
 
+/**
+ * Non-market / non-macro idiom exclusions masked before financial phrase matching to prevent
+ * domain-drift false positives (e.g., domestic utility/toll tariffs, software/car crashes, power cuts).
+ */
+export const NON_MARKET_EXCLUSION_PATTERNS: readonly RegExp[] = Object.freeze([
+  /\btarif\s+(tol|listrik|parkir|ojek|kereta|bus|tiket|air|pln|pdam|krl|mrt)\b/gi,
+  /\b(toll|electricity|parking|transit|bus|train|utility)\s+tariff(s)?\b/gi,
+  /\b(hair\s*cut|power\s+cut|water\s+cut|tax\s+cut\s+for\s+parking|director'?s\s+cut)\b/gi,
+  /\b(car|plane|aircraft|train|bus|software|app|server|system|game|browser)\s+crash(es|ed)?\b/gi,
+  /\b(video\s+game|box\s+office|movie|concert|football|soccer)\s+rall(y|ies)\b/gi,
+]);
+
 export const PHRASE_RULES: readonly PhraseRule[] = Object.freeze([
   // --- Monetary Policy & Central Bank Stance (Fed / BI / ECB) ---
   {

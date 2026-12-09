@@ -72,6 +72,8 @@ export {
 export {
   MARKET_EXECUTION_PRESETS,
   createMarketExecutionConfig,
+  getIdxTickSizeIdr,
+  estimateOvernightRolloverDragBps,
   type MarketPresetName,
   type MarketPresetSpec,
 } from './adapter/MarketExecutionPresets.js';
@@ -80,3 +82,11 @@ export {
   type StrategySignalAdaptationResult,
 } from './adapter/StrategyToSignalAdapter.js';
 export { StrategyComparisonArena } from './arena/StrategyComparisonArena.js';
+export {
+  normalCdf,
+  normalInvCdf,
+  computeExpectedMaxNullSharpe,
+  evaluateDeflatedSharpe,
+  computeBenjaminiHochbergQValues,
+  type DeflatedSharpeEvaluation,
+} from './arena/MultipleTestingStats.js';

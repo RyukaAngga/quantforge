@@ -36,6 +36,7 @@ import {
   INTENSIFIER_TOKENS,
   NEGATION_BIGRAMS,
   NEGATION_TOKENS,
+  NON_MARKET_EXCLUSION_PATTERNS,
   PHRASE_RULES,
   POLICY_LEADER_PATTERNS,
   SPEECH_VERB_REGEX,
@@ -146,7 +147,11 @@ export class DeterministicContextClassifier {
     const title = raw.title.trim();
     const body = (raw.body ?? '').trim();
     const fullText = body.length > 0 ? `${title}. ${body}` : title;
-    const lowerText = fullText.toLowerCase();
+    const rawLowerText = fullText.toLowerCase();
+    let lowerText = rawLowerText;
+    for (const excl of NON_MARKET_EXCLUSION_PATTERNS) {
+      lowerText = lowerText.replace(excl, (m) => ' '.repeat(m.length));
+    }
     const tokens = tokenizeText(fullText);
 
     const reliability = this.registry.assess(raw.source, title);

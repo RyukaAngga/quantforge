@@ -32,7 +32,19 @@ import type {
 import { SourceReliabilityRegistry } from '../sources/SourceReliabilityRegistry.js';
 import { DeterministicContextClassifier } from '../nlp/DeterministicContextClassifier.js';
 import { createContextEngineConfig } from './ContextConfig.js';
-import { CausalContextIndex } from './CausalContextIndex.js';
+import {
+  CausalContextIndex,
+  type SilentHeadlineRevisionRecord,
+} from './CausalContextIndex.js';
+
+export interface CandleSnapshotAlignmentOptions {
+  /**
+   * Optional causal safety margin subtracted from candle.end_time (t_close[i]),
+   * ensuring only events with available_timestamp_us <= t_close[i] - margin are visible
+   * before entering at open[i+1]. Default: 0 us.
+   */
+  readonly decision_safety_margin_us?: number;
+}
 import { deduplicateNarratives } from './NarrativeDeduplicator.js';
 
 const LN2 = Math.LN2;
@@ -101,6 +113,10 @@ export class ContextIntelligenceEngine {
 
   public get eventCount(): number {
     return this.index.size;
+  }
+
+  public get detectedRevisions(): readonly Readonly<SilentHeadlineRevisionRecord>[] {
+    return this.index.detectedRevisions;
   }
 
   public clear(): void {
@@ -337,14 +353,31 @@ export class ContextIntelligenceEngine {
   }
 
   /**
-   * Aligns strictly causal MarketContextSnapshots 1-to-1 with a sequence of closed candles
-   * using each candle's exact `end_time` as point-in-time `asOfTimestampUs` (Phase 8 ready).
+   * Aligns strictly causal MarketContextSnapshots 1-to-1 with a sequence of FINALIZED candles
+   * using each candle's exact `end_time` (t_close[i]) minus optional `decision_safety_margin_us`.
+   * Rejects unfinalized candles (is_closed !== true) to guarantee zero look-ahead into bar i+1.
    */
   public computeSnapshotsForCandles(
     candles: readonly CanonicalCandleEvent[],
     targetAsset: ContextAssetClass,
+    options?: CandleSnapshotAlignmentOptions,
   ): readonly Readonly<MarketContextSnapshot>[] {
-    return candles.map((c) => this.computeSnapshot(c.end_time, targetAsset));
+    const marginUs = options?.decision_safety_margin_us ?? 0;
+    if (!Number.isSafeInteger(marginUs) || marginUs < 0) {
+      throw new Error(
+        `INVALID_DECISION_SAFETY_MARGIN: decision_safety_margin_us must be an integer >= 0 (received: ${String(marginUs)})`,
+      );
+    }
+
+    return candles.map((c) => {
+      if (!c.is_closed) {
+        throw new Error(
+          `UNFINALIZED_CANDLE: computeSnapshotsForCandles only accepts closed candles (event_id=${c.event_id})`,
+        );
+      }
+      const asOfUs = Math.max(0, c.end_time - marginUs);
+      return this.computeSnapshot(asOfUs, targetAsset);
+    });
   }
 
   private buildSnapshot(

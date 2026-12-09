@@ -10,6 +10,11 @@
 import type { RawContextItem } from '../types.js';
 import { parseUtcTimestampToUs } from './UtcTimestampParser.js';
 
+/** Default conservative ingestion latency buffers when available_utc is omitted. */
+export const DEFAULT_JSONL_AVAILABILITY_LAG_US = 120_000_000; // +2 minutes
+export const DEFAULT_CALENDAR_AVAILABILITY_LAG_US = 5_000_000; // +5 seconds
+export const DEFAULT_RSS_AVAILABILITY_LAG_US = 60_000_000; // +1 minute
+
 export interface LocalAdapterOptions {
   /** Default ingestion lag added to published_timestamp_us when available_timestamp_us is omitted. */
   readonly default_availability_lag_us?: number;
@@ -33,7 +38,9 @@ export function parseJsonlContextArchive(
   jsonlText: string,
   options?: LocalAdapterOptions,
 ): readonly RawContextItem[] {
-  const defaultLag = assertNonNegativeLag(options?.default_availability_lag_us ?? 0);
+  const defaultLag = assertNonNegativeLag(
+    options?.default_availability_lag_us ?? DEFAULT_JSONL_AVAILABILITY_LAG_US,
+  );
   const lines = jsonlText.split(/\r?\n/);
   const items: RawContextItem[] = [];
 
@@ -130,7 +137,9 @@ export function parseEconomicCalendarCsv(
   csvText: string,
   options?: LocalAdapterOptions,
 ): readonly RawContextItem[] {
-  const defaultLag = assertNonNegativeLag(options?.default_availability_lag_us ?? 0);
+  const defaultLag = assertNonNegativeLag(
+    options?.default_availability_lag_us ?? DEFAULT_CALENDAR_AVAILABILITY_LAG_US,
+  );
   const lines = csvText
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -253,7 +262,9 @@ export function parseRssAtomXml(
   if (!options.default_source || options.default_source.trim().length === 0) {
     throw new Error('INVALID_RSS_OPTIONS: default_source must be a non-empty string');
   }
-  const lagUs = assertNonNegativeLag(options.default_availability_lag_us ?? 60_000_000);
+  const lagUs = assertNonNegativeLag(
+    options.default_availability_lag_us ?? DEFAULT_RSS_AVAILABILITY_LAG_US,
+  );
 
   const items: RawContextItem[] = [];
   const itemRegex = /<(?:item|entry)(?:\s[^>]*)?>([\s\S]*?)<\/(?:item|entry)>/gi;
