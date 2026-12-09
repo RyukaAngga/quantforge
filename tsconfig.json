@@ -34,6 +34,7 @@
     { "path": "services/strategy-lab" },
     { "path": "services/context-intelligence" },
     { "path": "services/live-market-adapter" },
-    { "path": "services/context-fusion" }
+    { "path": "services/context-fusion" },
+    { "path": "services/context-replay" }
   ]
 }
