@@ -30,6 +30,7 @@
     { "path": "services/statistical-engine" },
     { "path": "infra/postgres" },
     { "path": "services/signal-engine" },
-    { "path": "services/paper-execution" }
+    { "path": "services/paper-execution" },
+    { "path": "services/strategy-lab" }
   ]
 }
