@@ -15,7 +15,7 @@ node tools/baseline/verify-against-tag.mjs [--tag <tag-name>]
   3. `git diff --name-status --no-renames <tag-commit> -- <protected roots & files>` is empty.
   4. `git ls-files --others --exclude-standard -- <protected roots & files>` is empty (no untracked files inside protected roots).
 - **Line-ending resilience:** Combined with root `.gitattributes` (`* text=auto eol=lf`), verification compares normalized Git tree content across Windows, Linux, and macOS without false positives from `core.autocrlf`.
-- **Protected roots (21):** `packages`, `infra`, `services/market-data`, `services/market-state`, `services/feature-engine`, `services/pattern-engine`, `services/statistical-engine`, `services/signal-engine`, `services/paper-execution`, `tests/phase1`, `tests/phase2`, `tests/phase3`, `tests/phase4`, `tests/phase4_1`, `tests/phase5`, `tests/phase5_2a`, `tests/phase5_2b`, `tests/phase6`, `tests/phase6_1`, `docs`, `.agents` (plus `AGENTS.md`, `package-lock.json`).
+- **Protected roots (23):** `packages`, `infra`, `services/market-data`, `services/market-state`, `services/feature-engine`, `services/pattern-engine`, `services/statistical-engine`, `services/signal-engine`, `services/paper-execution`, `services/strategy-lab`, `tests/phase1`, `tests/phase2`, `tests/phase3`, `tests/phase4`, `tests/phase4_1`, `tests/phase5`, `tests/phase5_2a`, `tests/phase5_2b`, `tests/phase6`, `tests/phase6_1`, `tests/phase6_5`, `docs`, `.agents` (plus `AGENTS.md`, `package-lock.json`).
 - **Scope note:** `tools/` is intentionally **outside** the protected baseline roots.
 
 ## Deprecated Legacy Verifier & SHA-256 Manifests
