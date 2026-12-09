@@ -78,7 +78,9 @@ export class CausalContextIndex {
   }
 
   public addMany(events: readonly Readonly<CanonicalContextEvent>[]): void {
-    for (const ev of events) {
+    // Sort batch chronologically so multi-event ingestion is permutation-invariant for valid revisions
+    const ordered = [...events].sort(compareCanonicalEvents);
+    for (const ev of ordered) {
       this.add(ev);
     }
   }

@@ -54,9 +54,16 @@ interface BarSignalEntry {
   readonly closedNetReturn: number | null;
 }
 
+function inferCandleIntervalUs(candles: readonly CanonicalCandleEvent[]): number | undefined {
+  if (candles.length === 0) return undefined;
+  const span = candles[0].end_time - candles[0].start_time;
+  return Number.isSafeInteger(span) && span > 0 ? span : undefined;
+}
+
 function buildBarSignalMap(
   signals: readonly Readonly<ResearchSignal>[],
   positions: readonly Readonly<PaperPosition>[],
+  admissionRejectedIds?: ReadonlySet<string>,
 ): ReadonlyMap<number, BarSignalEntry> {
   const closedReturnBySignalId = new Map<string, number>();
   for (const pos of positions) {
@@ -65,9 +72,12 @@ function buildBarSignalMap(
     }
   }
 
+  // Sort deterministically by UTF-16 signal_id so output is permutation-invariant
+  const sortedSignals = [...signals].sort((a, b) => compareIdentifier(a.signal_id, b.signal_id));
   const byBar = new Map<number, BarSignalEntry>();
-  for (const sig of signals) {
+  for (const sig of sortedSignals) {
     if (sig.status !== 'ELIGIBLE') continue;
+    if (admissionRejectedIds && admissionRejectedIds.has(sig.signal_id)) continue;
     byBar.set(sig.decision_candle_index, {
       direction: sig.direction,
       closedNetReturn: closedReturnBySignalId.get(sig.signal_id) ?? null,
@@ -201,14 +211,13 @@ function compareLeaderboardEntries(
   a: Omit<ArenaStrategyResult, 'rank' | 'multiple_testing'>,
   b: Omit<ArenaStrategyResult, 'rank' | 'multiple_testing'>,
 ): number {
-  const pnlDiff =
-    b.simulation_result.trade_metrics.net_pnl_usdt -
-    a.simulation_result.trade_metrics.net_pnl_usdt;
-  if (Math.abs(pnlDiff) > 1e-12) return pnlDiff;
+  const pnlA = a.simulation_result.trade_metrics.net_pnl_usdt;
+  const pnlB = b.simulation_result.trade_metrics.net_pnl_usdt;
+  if (pnlA !== pnlB) return pnlB - pnlA;
 
   const sharpeA = a.simulation_result.time_series_metrics.annualized_sharpe;
   const sharpeB = b.simulation_result.time_series_metrics.annualized_sharpe;
-  if (sharpeA !== null && sharpeB !== null && Math.abs(sharpeB - sharpeA) > 1e-12) {
+  if (sharpeA !== null && sharpeB !== null && sharpeA !== sharpeB) {
     return sharpeB - sharpeA;
   }
   if (sharpeA !== null && sharpeB === null) return -1;
@@ -250,11 +259,21 @@ export class StrategyComparisonArena {
     const indicatorEngine = new TechnicalIndicatorEngine(input.indicator_config);
     const snapshots = indicatorEngine.computeBatch(input.candles);
 
+    const inferredIntervalUs = inferCandleIntervalUs(input.candles);
+    const callerExec = input.execution_config ?? {};
+    const resolvedIntervalUs =
+      inferredIntervalUs !== undefined &&
+      (callerExec.interval_us === undefined ||
+        (callerExec.interval_us === 60_000_000 && inferredIntervalUs !== 60_000_000))
+        ? inferredIntervalUs
+        : callerExec.interval_us;
+
     const execConfig = createExecutionConfig({
       latency_mode: 'ZERO_LATENCY',
       p_meta_threshold: 0.0,
       min_predicted_return: -1.0,
-      ...(input.execution_config ?? {}),
+      ...callerExec,
+      ...(resolvedIntervalUs !== undefined ? { interval_us: resolvedIntervalUs } : {}),
     });
     const paperEngine = new PaperExecutionEngine(execConfig);
 
@@ -314,16 +333,23 @@ export class StrategyComparisonArena {
         signal_config_hash: track.signal_config_hash,
       });
 
+      const rejectedSet = new Set(Object.keys(runOutput.result.admission_rejection_reasons));
       const longSignals = track.signals.filter(
-        (s) => s.status === 'ELIGIBLE' && s.direction === 'LONG_HYPOTHESIS',
+        (s) =>
+          s.status === 'ELIGIBLE' &&
+          !rejectedSet.has(s.signal_id) &&
+          s.direction === 'LONG_HYPOTHESIS',
       ).length;
       const shortSignals = track.signals.filter(
-        (s) => s.status === 'ELIGIBLE' && s.direction === 'SHORT_HYPOTHESIS',
+        (s) =>
+          s.status === 'ELIGIBLE' &&
+          !rejectedSet.has(s.signal_id) &&
+          s.direction === 'SHORT_HYPOTHESIS',
       ).length;
 
       barMapsById.set(
         track.track_id,
-        buildBarSignalMap(track.signals, runOutput.result.positions),
+        buildBarSignalMap(track.signals, runOutput.result.positions, rejectedSet),
       );
 
       unsortedEntries.push({
@@ -518,8 +544,13 @@ export class StrategyComparisonArena {
     const indicatorEngine = new TechnicalIndicatorEngine(params.indicator_config);
     const snapshots = indicatorEngine.computeBatch(params.candles);
 
-    const zeroConfig = createMarketExecutionConfig('ZERO_FRICTION', {
+    const sweepIntervalUs = inferCandleIntervalUs(params.candles);
+    const sweepOverrides: ExecutionConfigOptions = {
+      ...(sweepIntervalUs !== undefined ? { interval_us: sweepIntervalUs } : {}),
       ...(params.execution_overrides ?? {}),
+    };
+    const zeroConfig = createMarketExecutionConfig('ZERO_FRICTION', {
+      ...sweepOverrides,
       taker_fee_bps: 0,
       fixed_slippage_bps: 0,
       slippage_model: 'FIXED_BPS',
@@ -527,7 +558,7 @@ export class StrategyComparisonArena {
     });
     const realisticConfig = createMarketExecutionConfig(
       params.preset,
-      params.execution_overrides,
+      sweepOverrides,
     );
 
     const zeroEngine = new PaperExecutionEngine(zeroConfig);

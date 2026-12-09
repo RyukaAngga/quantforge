@@ -22,6 +22,9 @@ function normalizeZero(v: number): number {
 
 /** Standard normal CDF Phi(x) via Abramowitz & Stegun 7.1.26 erf approximation (< 1.5e-7 error). */
 export function normalCdf(x: number): number {
+  if (typeof x !== 'number' || Number.isNaN(x)) {
+    throw new Error(`INVALID_NORMAL_CDF_INPUT: x must not be NaN (received: ${String(x)})`);
+  }
   if (!Number.isFinite(x)) return x > 0 ? 1 : 0;
   const sign = x < 0 ? -1 : 1;
   const z = Math.abs(x) / SQRT2;
@@ -154,7 +157,13 @@ export function evaluateDeflatedSharpe(params: {
   }
 
   let mean = 0;
-  for (const r of rets) mean += r;
+  for (let i = 0; i < n; i++) {
+    const r = rets[i];
+    if (typeof r !== 'number' || !Number.isFinite(r)) {
+      throw new Error(`INVALID_TRADE_RETURN: trade_returns[${i}] must be finite (received: ${String(r)})`);
+    }
+    mean += r;
+  }
   mean /= n;
 
   let m2 = 0;
@@ -232,6 +241,17 @@ export function computeBenjaminiHochbergQValues(
   rawPValues: readonly (number | null)[],
   totalTrialsEvaluated: number,
 ): readonly (number | null)[] {
+  if (!Number.isSafeInteger(totalTrialsEvaluated) || totalTrialsEvaluated < 1) {
+    throw new Error(
+      `INVALID_TOTAL_TRIALS: totalTrialsEvaluated must be an integer >= 1 (received: ${String(totalTrialsEvaluated)})`,
+    );
+  }
+  for (let i = 0; i < rawPValues.length; i++) {
+    const p = rawPValues[i];
+    if (p !== null && (typeof p !== 'number' || !Number.isFinite(p) || p < 0 || p > 1)) {
+      throw new Error(`INVALID_P_VALUE: rawPValues[${i}] must be in [0, 1] or null (received: ${String(p)})`);
+    }
+  }
   const m = Math.max(totalTrialsEvaluated, rawPValues.filter((p) => p !== null).length);
   const indexed = rawPValues
     .map((p, idx) => ({ p, idx }))

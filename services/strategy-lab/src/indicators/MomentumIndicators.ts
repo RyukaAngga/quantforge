@@ -109,6 +109,8 @@ export class StochRsiCalculator {
     const maxRsi = this.rsiWindow.max();
     const range = maxRsi - minRsi;
     if (range <= 0) {
+      this.kSma.reset();
+      this.dSma.reset();
       return { k: null, d: null };
     }
 

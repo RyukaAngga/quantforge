@@ -182,11 +182,22 @@ export function parseEconomicCalendarCsv(
     }
 
     const country = (iCountry >= 0 && cols[iCountry] ? cols[iCountry] : 'US').toUpperCase();
-    const indicatorName = cols[iName];
-    const actual = Number(cols[iActual]);
-    const forecast = Number(cols[iForecast]);
-    const prevRaw = iPrev >= 0 ? cols[iPrev] : '';
-    const previous = prevRaw && prevRaw.length > 0 ? Number(prevRaw) : null;
+    const indicatorName = (cols[iName] ?? '').trim();
+    if (indicatorName.length === 0) {
+      throw new Error(`INVALID_CALENDAR_CSV: missing indicator_name at row ${r + 1}`);
+    }
+    const actualRaw = (cols[iActual] ?? '').trim();
+    const forecastRaw = (cols[iForecast] ?? '').trim();
+    if (actualRaw.length === 0 || forecastRaw.length === 0) {
+      throw new Error(`INVALID_CALENDAR_CSV: blank actual/forecast cell at row ${r + 1}`);
+    }
+    const actual = Number(actualRaw);
+    const forecast = Number(forecastRaw);
+    const prevRaw = iPrev >= 0 ? (cols[iPrev] ?? '').trim() : '';
+    const previous = prevRaw.length > 0 ? Number(prevRaw) : null;
+    if (previous !== null && !Number.isFinite(previous)) {
+      throw new Error(`INVALID_CALENDAR_CSV: non-finite previous value "${prevRaw}" at row ${r + 1}`);
+    }
     const higherIsHawkish =
       iHawk >= 0 && cols[iHawk] ? cols[iHawk].toLowerCase() !== 'false' : true;
     const source =
@@ -233,15 +244,18 @@ export function parseEconomicCalendarCsv(
 }
 
 function decodeXmlEntities(text: string): string {
+  // Strip real XML/HTML tags (starting with a letter or '/') BEFORE decoding &lt;/&gt; comparisons (e.g., "CPI < 3%"),
+  // and decode &amp; LAST to prevent double-unescaping.
   return text
     .replace(/^<!\[CDATA\[([\s\S]*?)\]\]>$/, '$1')
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
-    .replace(/&amp;/g, '&')
+    .replace(/<\/?[a-zA-Z][^>]*>/g, ' ')
+    .replace(/&lt;\/?[a-zA-Z][^&]*?&gt;/g, ' ')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&#39;|&apos;/g, "'")
-    .replace(/<[^>]+>/g, ' ')
+    .replace(/&amp;/g, '&')
     .replace(/\s+/g, ' ')
     .trim();
 }

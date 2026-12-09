@@ -14,6 +14,8 @@ export interface OhlcvBar {
   readonly close: number;
   readonly volume: number;
   readonly timestamp_us: number;
+  /** Inclusive UTC bar open timestamp in microseconds (used for UTC daily session anchoring). */
+  readonly start_time_us?: number;
 }
 
 export interface BollingerBandsValue {

@@ -29,7 +29,8 @@ export class SessionVwapCalculator {
   private cumVol = 0;
 
   public update(bar: OhlcvBar): SessionVwapValue {
-    const sessionDay = Math.floor(bar.timestamp_us / UTC_DAY_US);
+    const anchorTs = bar.start_time_us ?? bar.timestamp_us;
+    const sessionDay = Math.floor(anchorTs / UTC_DAY_US);
     if (this.currentDay !== sessionDay) {
       this.currentDay = sessionDay;
       this.cumTpVol = 0;

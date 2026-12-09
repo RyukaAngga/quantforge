@@ -65,7 +65,11 @@ export function parseAndValidateCandle(candle: CanonicalCandleEvent): OhlcvBar {
   const high = assertPositivePrice(Number(candle.high), 'candle.high');
   const low = assertPositivePrice(Number(candle.low), 'candle.low');
   const close = assertPositivePrice(Number(candle.close), 'candle.close');
-  const volume = assertNonNegativeVolume(Number(candle.volume), 'candle.volume');
+  const volRaw = typeof candle.volume === 'string' ? candle.volume.trim() : candle.volume;
+  if (volRaw === '') {
+    throw new Error('INVALID_CANDLE_VOLUME: candle.volume must not be empty or whitespace');
+  }
+  const volume = assertNonNegativeVolume(Number(volRaw), 'candle.volume');
 
   if (low > high || open < low || open > high || close < low || close > high) {
     throw new Error(
@@ -80,7 +84,12 @@ export function parseAndValidateCandle(candle: CanonicalCandleEvent): OhlcvBar {
     );
   }
 
-  return { open, high, low, close, volume, timestamp_us: ts };
+  const startTs =
+    Number.isSafeInteger(candle.start_time) && candle.start_time >= 0 && candle.start_time < ts
+      ? candle.start_time
+      : undefined;
+
+  return { open, high, low, close, volume, timestamp_us: ts, start_time_us: startTs };
 }
 
 /**
