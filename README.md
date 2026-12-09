@@ -235,5 +235,5 @@ stateDiagram-v2
 ---
 
 <div align="center">
-<sub>QuantForge · Proyek Riset Pribadi (<code>"private": true</code>) · Hasil eksperimen historis bukan jaminan kinerja finansial nyata.</sub>
+<sub>QuantForge · Proyek Riset Pribadi (<code>"private": true</code>) · <b>Proyek ini masih dalam tahap pengembangan aktif</b> · Hasil eksperimen historis bukan jaminan kinerja finansial nyata.</sub>
 </div>
