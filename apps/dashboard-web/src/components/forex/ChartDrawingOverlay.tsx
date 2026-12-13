@@ -21,6 +21,8 @@ export interface AnchorPoint {
 
 export interface ChartDrawing {
   id: string
+  /** Shared ID across segments drawn in one continuous Arrow / Trendline chain */
+  chainId?: string
   type: "trendline" | "hline" | "arrow" | "rect" | "fib"
   p1: AnchorPoint
   p2?: AnchorPoint
@@ -35,8 +37,8 @@ export interface RiskRewardBox {
   startTime: UTCTimestamp
   endTime: UTCTimestamp
   entryPrice: number
-  targetPrice: number
-  stopPrice: number
+  targetPrice: number | null
+  stopPrice: number | null
   lotSize: number
   pipValueUsd: number
 }
@@ -45,11 +47,15 @@ interface ChartDrawingOverlayProps {
   chart: IChartApi | null
   candleSeries: ISeriesApi<"Candlestick"> | null
   containerRef: React.RefObject<HTMLDivElement>
+  /** Ordered bar start timestamps (UTC seconds) for exact future/off-screen pixel extrapolation */
+  barTimesSec: number[]
+  intervalSec: number
   activeTool: DrawingTool
   onToolComplete: () => void
   drawings: ChartDrawing[]
   onAddDrawing: (d: ChartDrawing) => void
   onDeleteDrawing: (id: string) => void
+  onDeleteDrawingChain: (chainId: string) => void
   rrBoxes: RiskRewardBox[]
   onChangeRrBox: (box: RiskRewardBox, commitToBackend: boolean) => void
   onDeleteRrBox: (id: string) => void
@@ -63,7 +69,7 @@ interface ChartDrawingOverlayProps {
 const FIB_LEVELS = [
   { ratio: 0, label: "0.0%", color: "#848e9c" },
   { ratio: 0.236, label: "23.6%", color: "#f6465d" },
-  { ratio: 0.382, label: "38.2%", color: "#f59e0b" },
+  { ratio: 0.382, label: "38.2%", color: "#fcd535" },
   { ratio: 0.5, label: "50.0%", color: "#0ecb81" },
   { ratio: 0.618, label: "61.8%", color: "#38bdf8" },
   { ratio: 0.786, label: "78.6%", color: "#a855f7" },
@@ -71,26 +77,30 @@ const FIB_LEVELS = [
 ]
 
 /**
- * Interactive TradingView-grade Drawing & Long/Short Risk-Reward Position Box overlay.
- * Anchors every drawing & TP/SL box to real (time, price) coordinates so they pan & zoom
- * natively alongside candlesticks.
+ * Interactive Chart Drawing & Clean TP/SL Risk-Reward Overlay:
+ * - True time-anchored coordinates (stays 100% locked to entry candle during scroll/zoom — zero sticky drift!)
+ * - Clean Image-2 TradingView TP/SL Box (translucent emerald/crimson zones + crisp right-side labels, ZERO chunky pills covering candles!)
+ * - Continuous chained Arrow & Trendline drawing with BOTH "Hapus 1 Garis" and "Hapus Rantai (N)" delete options
  */
 export function ChartDrawingOverlay({
   chart,
   candleSeries,
   containerRef,
+  barTimesSec,
+  intervalSec,
   activeTool,
   onToolComplete,
   drawings,
   onAddDrawing,
   onDeleteDrawing,
+  onDeleteDrawingChain,
   rrBoxes,
   onChangeRrBox,
   onDeleteRrBox,
   onExecuteRrBox,
   openPositions,
   instrument,
-  quote,
+  quote: _quote,
   layoutNonce,
 }: ChartDrawingOverlayProps) {
   const [draftP1, setDraftP1] = React.useState<AnchorPoint | null>(null)
@@ -104,16 +114,68 @@ export function ChartDrawingOverlay({
   const precision = instrument?.price_precision ?? 5
   const pipSize = instrument?.pip_size ?? 0.0001
   const lastChainClickRef = React.useRef<{ x: number; y: number; timeMs: number } | null>(null)
+  const activeChainIdRef = React.useRef<string | null>(null)
 
-  // Reset active chain whenever user switches tool or presses Esc
   React.useEffect(() => {
     setDraftP1(null)
     setHoverPt(null)
     lastChainClickRef.current = null
+    activeChainIdRef.current = null
   }, [activeTool])
+
   const openPosMap = React.useMemo(
     () => new Map(openPositions.map((p) => [p.position_id, p])),
     [openPositions],
+  )
+
+  /**
+   * Compute exact pixel-per-bar scale from lightweight-charts logical coordinates so
+   * timestamps in right-margin whitespace OR scrolled off-screen map to their exact true X pixel!
+   */
+  const timeToExactX = React.useCallback(
+    (timeSec: number): number | null => {
+      if (!chart || barTimesSec.length === 0) return null
+      const ts = chart.timeScale()
+
+      // 1. Direct exact coordinate if timestamp matches an existing bar
+      const direct = ts.timeToCoordinate(timeSec as UTCTimestamp)
+      if (typeof direct === "number" && Number.isFinite(direct)) {
+        return direct
+      }
+
+      // 2. Logical-index interpolation/extrapolation using real barTimesSec
+      const lastIdx = barTimesSec.length - 1
+      const lastTime = barTimesSec[lastIdx]
+      const firstTime = barTimesSec[0]
+      const step = Math.max(60, intervalSec)
+
+      let logical: number
+      if (timeSec >= lastTime) {
+        logical = lastIdx + (timeSec - lastTime) / step
+      } else if (timeSec <= firstTime) {
+        logical = (timeSec - firstTime) / step
+      } else {
+        // Binary search nearest surrounding bar
+        let lo = 0
+        let hi = lastIdx
+        while (lo + 1 < hi) {
+          const mid = (lo + hi) >> 1
+          if (barTimesSec[mid] <= timeSec) lo = mid
+          else hi = mid
+        }
+        const span = Math.max(1, barTimesSec[hi] - barTimesSec[lo])
+        logical = lo + (timeSec - barTimesSec[lo]) / span
+      }
+
+      const coord = ts.logicalToCoordinate(logical as Parameters<typeof ts.logicalToCoordinate>[0])
+      if (typeof coord === "number" && Number.isFinite(coord)) {
+        return coord
+      }
+      return null
+    },
+    // layoutNonce intentionally forces fresh projection on scroll/zoom/resize
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [chart, barTimesSec, intervalSec, layoutNonce],
   )
 
   const clientToAnchor = React.useCallback(
@@ -125,46 +187,47 @@ export function ChartDrawingOverlay({
       const y = Math.max(0, Math.min(rect.height, clientY - rect.top))
       const price = candleSeries.coordinateToPrice(y)
       if (typeof price !== "number" || !Number.isFinite(price) || price <= 0) return null
-      const rawTime = chart.timeScale().coordinateToTime(x)
+
+      const ts = chart.timeScale()
+      const rawTime = ts.coordinateToTime(x)
       let time: UTCTimestamp
       if (typeof rawTime === "number") {
         time = rawTime as UTCTimestamp
       } else {
-        // Fallback: interpolate logical bar time when clicking right whitespace margin
-        const vr = chart.timeScale().getVisibleRange()
-        if (vr && typeof vr.from === "number" && typeof vr.to === "number") {
-          const ratio = rect.width > 0 ? x / rect.width : 0.7
-          time = Math.round(vr.from + ratio * (vr.to - vr.from)) as UTCTimestamp
+        const logical = ts.coordinateToLogical(x)
+        const lastIdx = barTimesSec.length - 1
+        const step = Math.max(60, intervalSec)
+        if (typeof logical === "number" && Number.isFinite(logical) && lastIdx >= 0) {
+          if (logical >= lastIdx) {
+            time = Math.round(barTimesSec[lastIdx] + (logical - lastIdx) * step) as UTCTimestamp
+          } else if (logical <= 0) {
+            time = Math.round(barTimesSec[0] + logical * step) as UTCTimestamp
+          } else {
+            const lo = Math.floor(logical)
+            const hi = Math.min(lastIdx, lo + 1)
+            const frac = logical - lo
+            time = Math.round(barTimesSec[lo] + frac * (barTimesSec[hi] - barTimesSec[lo])) as UTCTimestamp
+          }
         } else {
           time = Math.floor(Date.now() / 1000) as UTCTimestamp
         }
       }
       return { time, price: Number(price.toFixed(precision)) }
     },
-    [chart, candleSeries, containerRef, precision],
+    [chart, candleSeries, containerRef, barTimesSec, intervalSec, precision],
   )
 
   const anchorToXY = React.useCallback(
     (pt: AnchorPoint): { x: number; y: number } | null => {
-      const el = containerRef.current
-      if (!el || !chart || !candleSeries) return null
+      if (!candleSeries) return null
       const y = candleSeries.priceToCoordinate(pt.price)
       if (typeof y !== "number" || !Number.isFinite(y)) return null
-      let x = chart.timeScale().timeToCoordinate(pt.time)
-      if (x === null || !Number.isFinite(x)) {
-        const vr = chart.timeScale().getVisibleRange()
-        const w = el.clientWidth - 65
-        if (vr && typeof vr.from === "number" && typeof vr.to === "number" && vr.to > vr.from) {
-          x = ((pt.time - vr.from) / (vr.to - vr.from)) * w as typeof x
-        } else {
-          return null
-        }
-      }
-      return { x: Number(x), y }
+      const x = timeToExactX(pt.time)
+      if (x === null) return null
+      return { x, y }
     },
-    // layoutNonce intentionally triggers recalculation on zoom/pan/resize
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [chart, candleSeries, containerRef, layoutNonce],
+    [candleSeries, timeToExactX, layoutNonce],
   )
 
   // Dragging TP / SL / Entry / Width handle on any Long/Short Risk-Reward Box
@@ -186,11 +249,11 @@ export function ChartDrawingOverlay({
         next = {
           ...b,
           entryPrice: pt.price,
-          targetPrice: Number((b.targetPrice + delta).toFixed(precision)),
-          stopPrice: Number((b.stopPrice + delta).toFixed(precision)),
+          targetPrice: b.targetPrice !== null ? Number((b.targetPrice + delta).toFixed(precision)) : null,
+          stopPrice: b.stopPrice !== null ? Number((b.stopPrice + delta).toFixed(precision)) : null,
         }
       } else if (dragBox.handle === "width") {
-        if (pt.time > b.startTime) {
+        if (pt.time > b.startTime + Math.max(60, intervalSec)) {
           next = { ...b, endTime: pt.time }
         }
       }
@@ -210,7 +273,7 @@ export function ChartDrawingOverlay({
       window.removeEventListener("pointermove", onMove)
       window.removeEventListener("pointerup", onUp)
     }
-  }, [dragBox, clientToAnchor, pipSize, precision, onChangeRrBox])
+  }, [dragBox, clientToAnchor, pipSize, precision, intervalSec, onChangeRrBox])
 
   const handleCanvasClick = (ev: React.MouseEvent) => {
     if (activeTool === "cursor") return
@@ -230,11 +293,7 @@ export function ChartDrawingOverlay({
 
     if (activeTool === "long_box" || activeTool === "short_box") {
       const isLong = activeTool === "long_box"
-      const vr = chart?.timeScale().getVisibleRange()
-      const span =
-        vr && typeof vr.from === "number" && typeof vr.to === "number"
-          ? Math.max(3600, Math.round((vr.to - vr.from) * 0.22))
-          : 14_400
+      const span = Math.max(60, intervalSec) * 16
       const slDist = 20 * pipSize
       const tpDist = 45 * pipSize
       const newBox: RiskRewardBox = {
@@ -253,9 +312,7 @@ export function ChartDrawingOverlay({
       return
     }
 
-    // Continuous chained drawing for Trendline & Arrow:
-    // Click 1 sets start; each next single click locks segment & chains from that endpoint;
-    // Double-click at the same spot (or Esc / right-click) releases cleanly!
+    // Continuous chained drawing for Trendline & Arrow with shared chainId
     if (activeTool === "trendline" || activeTool === "arrow") {
       const nowMs = Date.now()
       const prevClick = lastChainClickRef.current
@@ -267,6 +324,7 @@ export function ChartDrawingOverlay({
         setDraftP1(null)
         setHoverPt(null)
         lastChainClickRef.current = null
+        activeChainIdRef.current = null
         onToolComplete()
         return
       }
@@ -274,17 +332,20 @@ export function ChartDrawingOverlay({
       lastChainClickRef.current = { x: ev.clientX, y: ev.clientY, timeMs: nowMs }
 
       if (!draftP1) {
+        activeChainIdRef.current = `chain-${nowMs}-${Math.random().toString(36).slice(2, 6)}`
         setDraftP1(pt)
         setHoverPt(pt)
       } else {
+        const cid = activeChainIdRef.current ?? `chain-${nowMs}`
+        activeChainIdRef.current = cid
         onAddDrawing({
           id: `drw-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+          chainId: cid,
           type: activeTool,
           p1: draftP1,
           p2: pt,
           color: activeTool === "trendline" ? "#fcd535" : "#38bdf8",
         })
-        // Chain next segment immediately from the clicked endpoint!
         setDraftP1(pt)
         setHoverPt(pt)
       }
@@ -314,6 +375,7 @@ export function ChartDrawingOverlay({
       setDraftP1(null)
       setHoverPt(null)
       lastChainClickRef.current = null
+      activeChainIdRef.current = null
       onToolComplete()
     }
   }
@@ -323,6 +385,8 @@ export function ChartDrawingOverlay({
       ev.preventDefault()
       setDraftP1(null)
       setHoverPt(null)
+      lastChainClickRef.current = null
+      activeChainIdRef.current = null
       onToolComplete()
     }
   }
@@ -335,12 +399,25 @@ export function ChartDrawingOverlay({
 
   const widthPx = containerRef.current?.clientWidth ?? 800
   const heightPx = containerRef.current?.clientHeight ?? 480
+  const plotRightPx = Math.max(120, widthPx - 68)
+
+  const selectedDrawing = React.useMemo(
+    () => drawings.find((d) => d.id === selectedDrawingId) ?? null,
+    [drawings, selectedDrawingId],
+  )
+  const selectedChainCount = React.useMemo(() => {
+    if (!selectedDrawing?.chainId) return 0
+    return drawings.filter((d) => d.chainId === selectedDrawing.chainId).length
+  }, [drawings, selectedDrawing])
 
   const renderDrawing = (d: ChartDrawing, isPreview = false) => {
     const a = anchorToXY(d.p1)
     if (!a) return null
     const interactive = !isPreview && activeTool === "cursor"
     const gClass = interactive ? "pointer-events-auto cursor-pointer" : "pointer-events-none"
+    const isHighlighted =
+      selectedDrawingId === d.id ||
+      Boolean(selectedDrawing?.chainId && d.chainId === selectedDrawing.chainId)
 
     if (d.type === "hline") {
       return (
@@ -356,14 +433,14 @@ export function ChartDrawingOverlay({
           <line
             x1={0}
             y1={a.y}
-            x2={widthPx - 60}
+            x2={plotRightPx}
             y2={a.y}
             stroke={d.color}
-            strokeWidth={selectedDrawingId === d.id ? 2 : 1.3}
+            strokeWidth={isHighlighted ? 2.2 : 1.3}
           />
-          <rect x={widthPx - 135} y={a.y - 10} width={72} height={18} rx={2} fill={d.color} />
+          <rect x={plotRightPx - 74} y={a.y - 9} width={72} height={18} rx={2} fill={d.color} />
           <text
-            x={widthPx - 99}
+            x={plotRightPx - 38}
             y={a.y + 3}
             textAnchor="middle"
             className="tnum fill-[#131722] text-[10px] font-bold"
@@ -404,17 +481,21 @@ export function ChartDrawingOverlay({
               </marker>
             </defs>
           )}
+          {/* Wider transparent hit target in cursor mode so selecting lines is effortless */}
+          {interactive && (
+            <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="transparent" strokeWidth={12} />
+          )}
           <line
             x1={a.x}
             y1={a.y}
             x2={b.x}
             y2={b.y}
             stroke={d.color}
-            strokeWidth={selectedDrawingId === d.id ? 2.5 : 1.8}
+            strokeWidth={isHighlighted ? 2.6 : 1.8}
             markerEnd={d.type === "arrow" ? `url(#${markerId})` : undefined}
           />
-          <circle cx={a.x} cy={a.y} r={3.5} fill="#131722" stroke={d.color} strokeWidth={1.5} />
-          <circle cx={b.x} cy={b.y} r={3.5} fill="#131722" stroke={d.color} strokeWidth={1.5} />
+          <circle cx={a.x} cy={a.y} r={3} fill="#131722" stroke={d.color} strokeWidth={1.5} />
+          <circle cx={b.x} cy={b.y} r={3} fill="#131722" stroke={d.color} strokeWidth={1.5} />
         </g>
       )
     }
@@ -442,7 +523,7 @@ export function ChartDrawingOverlay({
             height={rh}
             fill="rgba(168,85,247,0.14)"
             stroke={d.color}
-            strokeWidth={1.3}
+            strokeWidth={isHighlighted ? 2 : 1.2}
           />
         </g>
       )
@@ -493,206 +574,302 @@ export function ChartDrawingOverlay({
         activeTool === "cursor" ? "pointer-events-none" : "pointer-events-auto cursor-crosshair",
       )}
     >
-      {/* Vector Layer for Trendlines, H-Lines, Arrows, Rectangles, & Fibonacci */}
-      <svg width={widthPx} height={heightPx} className="absolute inset-0">
-        {drawings.map((d) => renderDrawing(d))}
-        {draftP1 &&
-          hoverPt &&
-          activeTool !== "cursor" &&
-          activeTool !== "hline" &&
-          activeTool !== "long_box" &&
-          activeTool !== "short_box" &&
-          renderDrawing(
-            {
-              id: "preview",
-              type: activeTool,
-              p1: draftP1,
-              p2: hoverPt,
-              color:
-                activeTool === "trendline"
-                  ? "#fcd535"
-                  : activeTool === "arrow"
-                    ? "#38bdf8"
-                    : "#a855f7",
-            },
-            true,
-          )}
-      </svg>
+      {/* Clipped Plot Area (stops cleanly before right price axis!) */}
+      <div
+        className="pointer-events-none absolute top-0 bottom-0 left-0 overflow-hidden"
+        style={{ width: plotRightPx }}
+      >
+        {/* Vector Layer for Trendlines, H-Lines, Arrows, Rectangles, & Fibonacci */}
+        <svg width={plotRightPx} height={heightPx} className="absolute inset-0">
+          {drawings.map((d) => renderDrawing(d))}
+          {draftP1 &&
+            hoverPt &&
+            activeTool !== "cursor" &&
+            activeTool !== "hline" &&
+            activeTool !== "long_box" &&
+            activeTool !== "short_box" &&
+            renderDrawing(
+              {
+                id: "preview",
+                type: activeTool,
+                p1: draftP1,
+                p2: hoverPt,
+                color:
+                  activeTool === "trendline"
+                    ? "#fcd535"
+                    : activeTool === "arrow"
+                      ? "#38bdf8"
+                      : "#a855f7",
+              },
+              true,
+            )}
+        </svg>
 
-      {/* Delete chip for selected drawing */}
-      {selectedDrawingId && (
-        <button
-          type="button"
-          onClick={() => {
-            onDeleteDrawing(selectedDrawingId)
-            setSelectedDrawingId(null)
-          }}
-          className="pointer-events-auto absolute top-12 left-1/2 z-30 inline-flex -translate-x-1/2 items-center gap-1 rounded bg-bn-red px-2.5 py-1 text-[11px] font-bold text-white shadow-lg"
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-          <span>Hapus Garis Terpilih</span>
-        </button>
-      )}
+        {/* Clean Image-2 Style Long / Short TP-SL Zones (True Time-Anchored, Zero Candle Obstruction!) */}
+        {rrBoxes.map((rawBox) => {
+          const box = dragBox?.box.id === rawBox.id ? dragBox.box : rawBox
+          const x1 = timeToExactX(box.startTime)
+          const x2 = timeToExactX(box.endTime)
+          const entryY = candleSeries?.priceToCoordinate(box.entryPrice) ?? null
+          if (x1 === null || x2 === null || entryY === null || !Number.isFinite(entryY)) return null
 
-      {/* Exact TradingView Long / Short Risk-Reward Position Boxes (Images 1 & 7) */}
-      {rrBoxes.map((rawBox) => {
-        const box = dragBox?.box.id === rawBox.id ? dragBox.box : rawBox
-        const pEntry = anchorToXY({ time: box.startTime, price: box.entryPrice })
-        const pTarget = anchorToXY({ time: box.endTime, price: box.targetPrice })
-        const pStop = anchorToXY({ time: box.endTime, price: box.stopPrice })
-        if (!pEntry || !pTarget || !pStop) return null
+          const left = Math.min(x1, x2)
+          const right = Math.max(x1, x2)
+          const boxWidth = Math.max(24, right - left)
 
-        const left = Math.max(8, Math.min(pEntry.x, widthPx - 260))
-        const boxWidth = Math.max(170, Math.min(widthPx - left - 70, Math.abs(pTarget.x - pEntry.x)))
-        const entryY = pEntry.y
-        const targetY = pTarget.y
-        const stopY = pStop.y
+          // Completely off-screen horizontally -> skip
+          if (right < -40 || left > plotRightPx + 40) return null
 
-        const targetTop = Math.min(entryY, targetY)
-        const targetH = Math.max(8, Math.abs(targetY - entryY))
-        const stopTop = Math.min(entryY, stopY)
-        const stopH = Math.max(8, Math.abs(stopY - entryY))
+          const targetY =
+            box.targetPrice !== null ? candleSeries?.priceToCoordinate(box.targetPrice) ?? null : null
+          const stopY =
+            box.stopPrice !== null ? candleSeries?.priceToCoordinate(box.stopPrice) ?? null : null
 
-        const tpDiff = Math.abs(box.targetPrice - box.entryPrice)
-        const slDiff = Math.abs(box.entryPrice - box.stopPrice)
-        const tpPips = tpDiff / pipSize
-        const slPips = slDiff / pipSize
-        const tpPct = box.entryPrice > 0 ? (tpDiff / box.entryPrice) * 100 : 0
-        const slPct = box.entryPrice > 0 ? (slDiff / box.entryPrice) * 100 : 0
-        const tpUsd = tpPips * box.pipValueUsd
-        const slUsd = slPips * box.pipValueUsd
-        const rr = slPips > 0 ? tpPips / slPips : 0
+          const hasTp = targetY !== null && Number.isFinite(targetY) && box.targetPrice !== null
+          const hasSl = stopY !== null && Number.isFinite(stopY) && box.stopPrice !== null
 
-        const livePos = box.positionId ? openPosMap.get(box.positionId) : null
-        const liveMark = quote ? (box.side === "BUY" ? quote.bid : quote.ask) : box.entryPrice
-        const livePnl =
-          livePos?.floating_pnl_usd ??
-          ((box.side === "BUY" ? liveMark - box.entryPrice : box.entryPrice - liveMark) / pipSize) *
-            box.pipValueUsd
+          const tpDiff = box.targetPrice !== null ? Math.abs(box.targetPrice - box.entryPrice) : 0
+          const slDiff = box.stopPrice !== null ? Math.abs(box.entryPrice - box.stopPrice) : 0
+          const tpPips = tpDiff / pipSize
+          const slPips = slDiff / pipSize
+          const tpUsd = tpPips * box.pipValueUsd
+          const slUsd = slPips * box.pipValueUsd
+          const rr = hasTp && hasSl && slPips > 0 ? tpPips / slPips : null
 
-        return (
-          <div key={box.id} className="pointer-events-none absolute inset-0">
-            {/* Green Profit Target Zone */}
-            <div
-              style={{ left, top: targetTop, width: boxWidth, height: targetH }}
-              className="absolute border border-[#089981]/60 bg-[#089981]/22"
-            />
+          const livePos = box.positionId ? openPosMap.get(box.positionId) : null
+          const livePnl = livePos ? livePos.floating_pnl_usd : null
 
-            {/* Red Stop Loss Zone */}
-            <div
-              style={{ left, top: stopTop, width: boxWidth, height: stopH }}
-              className="absolute border border-[#f23645]/60 bg-[#f23645]/22"
-            />
+          // Put right-side labels just outside the right edge of the box (exact Image-2 aesthetic!)
+          const labelLeft = Math.min(right + 6, plotRightPx - 128)
+          const isDraft = !box.positionId
+          const topMostY = Math.min(
+            entryY,
+            hasTp ? targetY! : entryY,
+            hasSl ? stopY! : entryY,
+          )
+          const bottomMostY = Math.max(
+            entryY,
+            hasTp ? targetY! : entryY,
+            hasSl ? stopY! : entryY,
+          )
 
-            {/* Target Label Pill + Draggable Handle */}
-            <div
-              style={{
-                left,
-                top: box.side === "BUY" ? Math.max(4, targetY - 24) : targetY + 4,
-              }}
-              onPointerDown={(e) => {
-                e.stopPropagation()
-                e.preventDefault()
-                setDragBox({ box, handle: "target" })
-              }}
-              className="tnum pointer-events-auto absolute z-20 flex cursor-ns-resize items-center gap-1.5 rounded bg-[#089981] px-2 py-0.5 text-[10.5px] font-semibold whitespace-nowrap text-white shadow-md select-none"
-              title="Seret atas/bawah untuk mengubah Take Profit"
-            >
-              <span className="h-2.5 w-2.5 rounded-full border-2 border-white bg-[#131722]" />
-              <span>
-                Target: {tpDiff.toFixed(precision)} ({tpPct.toFixed(2)}%) {tpPips.toFixed(1)}p,
-                Amount: +${tpUsd.toFixed(2)}
-              </span>
-            </div>
-
-            {/* Middle Entry + Open P&L + Risk/Reward Ratio Pill */}
-            <div
-              style={{ left: left + 10, top: entryY - 19 }}
-              onPointerDown={(e) => {
-                if (box.positionId) return
-                e.stopPropagation()
-                e.preventDefault()
-                setDragBox({ box, handle: "entry" })
-              }}
-              className={cn(
-                "tnum pointer-events-auto absolute z-20 flex items-center gap-2 rounded border border-[#22ab94]/80 bg-[#0e7463]/95 px-2.5 py-1 text-[10.5px] font-semibold text-white shadow-lg select-none",
-                !box.positionId && "cursor-ns-resize",
+          return (
+            <div key={box.id} className="group pointer-events-none absolute inset-0 select-none">
+              {/* Emerald Target Zone (Translucent, zero heavy fill!) */}
+              {hasTp && (
+                <>
+                  <div
+                    style={{
+                      left,
+                      top: Math.min(entryY, targetY!),
+                      width: boxWidth,
+                      height: Math.max(2, Math.abs(targetY! - entryY)),
+                    }}
+                    className="pointer-events-none absolute bg-[#089981]/18"
+                  />
+                  {/* Subtle 1:1 mid-target dashed guide line like Image 2 */}
+                  {Math.abs(targetY! - entryY) > 36 && (
+                    <div
+                      style={{
+                        left,
+                        top: (entryY + targetY!) / 2,
+                        width: boxWidth,
+                      }}
+                      className="pointer-events-none absolute border-t border-dashed border-[#089981]/35"
+                    />
+                  )}
+                  {/* Crisp Target Border Line + Draggable Hit Strip */}
+                  <div
+                    style={{ left, top: targetY! - 5, width: boxWidth, height: 10 }}
+                    onPointerDown={(e) => {
+                      e.stopPropagation()
+                      setDragBox({ box, handle: "target" })
+                    }}
+                    className="pointer-events-auto absolute flex cursor-ns-resize items-center"
+                    title="Tarik garis untuk mengubah Take Profit"
+                  >
+                    <div className="h-[1.25px] w-full bg-[#089981]/85" />
+                    <span className="absolute -left-1 h-2.5 w-2.5 rounded-full border border-[#089981] bg-[#131722] opacity-0 transition-opacity group-hover:opacity-100" />
+                  </div>
+                  {/* Compact Image-2 Right-Side Target Text (NEVER covers candles!) */}
+                  <div
+                    style={{ left: labelLeft, top: targetY! - 7 }}
+                    className="tnum pointer-events-none absolute font-mono text-[10px] leading-tight whitespace-nowrap text-[#22ab94]"
+                  >
+                    TP {box.targetPrice!.toFixed(precision)} (+${tpUsd.toFixed(2)})
+                  </div>
+                </>
               )}
-            >
-              <div className="leading-tight">
-                <div>
-                  Open P&amp;L: {livePnl >= 0 ? "+" : "-"}${Math.abs(livePnl).toFixed(2)}, Qty:{" "}
-                  {box.lotSize.toFixed(2)} lot
-                </div>
-                <div className="text-[#d1fae5]">Risk/Reward Ratio: {rr.toFixed(2)}</div>
+
+              {/* Crimson Stop Zone (Translucent, zero heavy fill!) */}
+              {hasSl && (
+                <>
+                  <div
+                    style={{
+                      left,
+                      top: Math.min(entryY, stopY!),
+                      width: boxWidth,
+                      height: Math.max(2, Math.abs(stopY! - entryY)),
+                    }}
+                    className="pointer-events-none absolute bg-[#f23645]/18"
+                  />
+                  {/* Crisp Stop Border Line + Draggable Hit Strip */}
+                  <div
+                    style={{ left, top: stopY! - 5, width: boxWidth, height: 10 }}
+                    onPointerDown={(e) => {
+                      e.stopPropagation()
+                      setDragBox({ box, handle: "stop" })
+                    }}
+                    className="pointer-events-auto absolute flex cursor-ns-resize items-center"
+                    title="Tarik garis untuk mengubah Stop Loss"
+                  >
+                    <div className="h-[1.25px] w-full bg-[#f23645]/85" />
+                    <span className="absolute -left-1 h-2.5 w-2.5 rounded-full border border-[#f23645] bg-[#131722] opacity-0 transition-opacity group-hover:opacity-100" />
+                  </div>
+                  {/* Compact Image-2 Right-Side Stop Text */}
+                  <div
+                    style={{ left: labelLeft, top: stopY! - 7 }}
+                    className="tnum pointer-events-none absolute font-mono text-[10px] leading-tight whitespace-nowrap text-[#f87171]"
+                  >
+                    Stop {box.stopPrice!.toFixed(precision)} (-${slUsd.toFixed(2)})
+                  </div>
+                </>
+              )}
+
+              {/* Crisp Entry Separator Line (Draggable for draft boxes) */}
+              <div
+                style={{ left, top: entryY - 5, width: boxWidth, height: 10 }}
+                onPointerDown={(e) => {
+                  if (isDraft) {
+                    e.stopPropagation()
+                    setDragBox({ box, handle: "entry" })
+                  }
+                }}
+                className={cn(
+                  "absolute flex items-center",
+                  isDraft ? "pointer-events-auto cursor-move" : "pointer-events-none",
+                )}
+                title={isDraft ? "Tarik garis entry untuk memindahkan kotak" : undefined}
+              >
+                <div className="h-[1.25px] w-full bg-white/55" />
               </div>
 
-              {!box.positionId && (
-                <div className="flex items-center gap-1 border-l border-white/25 pl-2">
+              {/* Right-edge Width Resize Handle */}
+              <div
+                style={{
+                  left: right - 4,
+                  top: topMostY,
+                  width: 8,
+                  height: Math.max(16, bottomMostY - topMostY),
+                }}
+                onPointerDown={(e) => {
+                  e.stopPropagation()
+                  setDragBox({ box, handle: "width" })
+                }}
+                className="pointer-events-auto absolute cursor-ew-resize"
+                title="Tarik kanan/kiri untuk mengatur lebar kotak"
+              />
+
+              {/* Compact Image-2 Side Info Block (Sits cleanly beside Entry, NEVER blocks candles!) */}
+              <div
+                style={{ left: labelLeft, top: entryY - 14 }}
+                className="tnum pointer-events-none absolute rounded bg-[#131722]/75 px-1.5 py-0.5 font-mono text-[9.5px] leading-[1.3] text-[#d1d4dc]"
+              >
+                <div className="font-bold">
+                  {box.side === "BUY" ? "LONG" : "SHORT"} {box.lotSize.toFixed(2)}
+                  {rr !== null ? ` · 1:${rr.toFixed(2)}` : ""}
+                </div>
+                {livePnl !== null ? (
+                  <div className={livePnl >= 0 ? "text-[#22ab94]" : "text-[#f87171]"}>
+                    P&amp;L {livePnl >= 0 ? "+" : "-"}${Math.abs(livePnl).toFixed(2)}
+                  </div>
+                ) : (
+                  <div className="text-bn-sub">Entry {box.entryPrice.toFixed(precision)}</div>
+                )}
+              </div>
+
+              {/* Compact Draft Execute / Dismiss Bar (Tucked neatly outside bottom edge) */}
+              {isDraft && (
+                <div
+                  style={{ left, top: bottomMostY + 6 }}
+                  className="pointer-events-auto absolute flex items-center gap-1"
+                >
                   <button
                     type="button"
-                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation()
                       void onExecuteRrBox(box)
                     }}
-                    className="inline-flex items-center gap-1 rounded bg-[#fcd535] px-2 py-1 text-[10px] font-bold text-[#131722] hover:opacity-90"
-                    title="Eksekusi kotak ini langsung menjadi Paper Order"
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-bold text-white shadow",
+                      box.side === "BUY" ? "bg-[#089981] hover:opacity-95" : "bg-[#f23645] hover:opacity-95",
+                    )}
                   >
                     <Check className="h-3 w-3" />
-                    <span>Place {box.side}</span>
+                    Place {box.side}
                   </button>
                   <button
                     type="button"
-                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation()
                       onDeleteRrBox(box.id)
                     }}
-                    className="rounded bg-black/30 p-1 text-white/80 hover:bg-bn-red hover:text-white"
-                    title="Hapus kotak posisi"
+                    className="rounded border border-bn-line bg-bn-bg/90 px-1.5 py-0.5 text-[10px] text-bn-sub hover:text-bn-red"
+                    title="Hapus kotak rencana"
                   >
-                    <Trash2 className="h-3 w-3" />
+                    ×
                   </button>
                 </div>
               )}
             </div>
+          )
+        })}
+      </div>
 
-            {/* Right Edge Width Resize Circle Handle */}
-            <div
-              style={{ left: left + boxWidth - 5, top: entryY - 5 }}
-              onPointerDown={(e) => {
-                e.stopPropagation()
-                e.preventDefault()
-                setDragBox({ box, handle: "width" })
-              }}
-              className="pointer-events-auto absolute z-20 h-3 w-3 cursor-ew-resize rounded-full border-2 border-[#38bdf8] bg-[#131722]"
-              title="Seret kiri/kanan untuk melebarkan kotak"
-            />
+      {/* Delete Bar for Selected Drawing: offers BOTH "Hapus 1 Garis" & "Hapus Rantai (N)"! */}
+      {selectedDrawing && (
+        <div className="pointer-events-auto absolute top-11 left-1/2 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-bn-line bg-[#14161b]/95 px-2.5 py-1 text-[11px] shadow-2xl">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              onDeleteDrawing(selectedDrawing.id)
+              setSelectedDrawingId(null)
+            }}
+            className="inline-flex items-center gap-1 rounded-full bg-bn-card px-2.5 py-0.5 font-semibold text-bn-text hover:bg-[#f23645] hover:text-white"
+          >
+            <Trash2 className="h-3 w-3" />
+            <span>{selectedChainCount > 1 ? "Hapus 1 Garis" : "Hapus Gambar"}</span>
+          </button>
 
-            {/* Stop Loss Label Pill + Draggable Handle */}
-            <div
-              style={{
-                left,
-                top: box.side === "BUY" ? stopY + 4 : Math.max(4, stopY - 24),
-              }}
-              onPointerDown={(e) => {
+          {selectedDrawing.chainId && selectedChainCount > 1 && (
+            <button
+              type="button"
+              onClick={(e) => {
                 e.stopPropagation()
-                e.preventDefault()
-                setDragBox({ box, handle: "stop" })
+                onDeleteDrawingChain(selectedDrawing.chainId!)
+                setSelectedDrawingId(null)
               }}
-              className="tnum pointer-events-auto absolute z-20 flex cursor-ns-resize items-center gap-1.5 rounded bg-[#f23645] px-2 py-0.5 text-[10.5px] font-semibold whitespace-nowrap text-white shadow-md select-none"
-              title="Seret atas/bawah untuk mengubah Stop Loss"
+              className="inline-flex items-center gap-1 rounded-full bg-[#f23645] px-2.5 py-0.5 font-bold text-white hover:opacity-90"
+              title="Hapus seluruh rantai panah/trendline dari awal sampai akhir"
             >
-              <span className="h-2.5 w-2.5 rounded-full border-2 border-white bg-[#131722]" />
-              <span>
-                Stop: {slDiff.toFixed(precision)} ({slPct.toFixed(2)}%) {slPips.toFixed(1)}p,
-                Amount: -${slUsd.toFixed(2)}
-              </span>
-            </div>
-          </div>
-        )
-      })}
+              <Trash2 className="h-3 w-3" />
+              <span>Hapus Rantai ({selectedChainCount})</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              setSelectedDrawingId(null)
+            }}
+            className="px-1 text-bn-sub hover:text-bn-text"
+          >
+            ×
+          </button>
+        </div>
+      )}
     </div>
   )
 }

@@ -91,7 +91,7 @@ export function ForexOrderTicket({
   const [orderMode, setOrderMode] = React.useState<OrderMode>("MARKET")
   const [lotStr, setLotStr] = React.useState("0.10")
   const [triggerPriceStr, setTriggerPriceStr] = React.useState("")
-  const [enableTpSl, setEnableTpSl] = React.useState(true)
+  const [enableTpSl, setEnableTpSl] = React.useState(false)
   const [inputMode, setInputMode] = React.useState<SlTpInputMode>("pips")
   const [slPipsStr, setSlPipsStr] = React.useState("20")
   const [tpPipsStr, setTpPipsStr] = React.useState("40")

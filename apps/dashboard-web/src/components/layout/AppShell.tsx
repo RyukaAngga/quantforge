@@ -67,7 +67,7 @@ export function AppShell({ currentPath, children }: AppShellProps) {
     <div
       className={cn(
         "flex flex-col bg-bn-bg text-bn-text",
-        isTerminal ? "h-screen overflow-hidden" : "min-h-screen",
+        isTerminal ? "h-[100dvh] overflow-hidden" : "min-h-[100dvh]",
       )}
     >
       {/* Row 1: Unified Compact Pro Dark Header */}

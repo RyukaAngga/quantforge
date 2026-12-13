@@ -74,8 +74,9 @@ export function Mt5OrderModal({
     setOrderType("MARKET")
     const ref = initialSide === "BUY" ? quote.ask : quote.bid
     setPriceStr(ref.toFixed(precision))
-    setSlStr((initialSide === "BUY" ? ref - 20 * pipSize : ref + 20 * pipSize).toFixed(precision))
-    setTpStr((initialSide === "BUY" ? ref + 40 * pipSize : ref - 40 * pipSize).toFixed(precision))
+    // Keep SL & TP blank by default so traders can fire naked orders freely (optional 1-click Auto TP/SL below)
+    setSlStr("")
+    setTpStr("")
   }, [open, initialSide, instrument?.symbol])
 
   React.useEffect(() => {
@@ -191,6 +192,36 @@ export function Mt5OrderModal({
                 +{delta}
               </button>
             ))}
+          </div>
+
+          {/* Optional TP/SL Quick Presets (Naked Order vs Auto 20p/40p) */}
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="text-bn-sub">Stop Loss &amp; Take Profit (Opsional)</span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const ref = side === "BUY" ? quote.ask : quote.bid
+                  setSlStr((side === "BUY" ? ref - 20 * pipSize : ref + 20 * pipSize).toFixed(precision))
+                  setTpStr((side === "BUY" ? ref + 40 * pipSize : ref - 40 * pipSize).toFixed(precision))
+                }}
+                className="rounded border border-bn-line bg-bn-card px-2 py-0.5 font-semibold text-bn-yellow hover:bg-bn-card2"
+              >
+                Auto 20p/40p
+              </button>
+              {(slStr || tpStr) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSlStr("")
+                    setTpStr("")
+                  }}
+                  className="rounded border border-bn-line bg-bn-bg px-2 py-0.5 text-bn-sub hover:text-bn-text"
+                >
+                  Kosongkan
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Stepper Rows: Price (Pending), Stop Loss (Red), Take Profit (Green), Expiration */}

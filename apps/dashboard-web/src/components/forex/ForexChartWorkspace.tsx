@@ -30,6 +30,9 @@ import {
   TrendingUp,
   Undo2,
   X,
+  ZoomIn,
+  ZoomOut,
+  Maximize2,
 } from "lucide-react"
 import { getCatalogEntry } from "@/components/forex/indicatorCatalog"
 import {
@@ -136,10 +139,24 @@ export function ForexChartWorkspace({
   const [customBoxes, setCustomBoxes] = React.useState<RiskRewardBox[]>([])
   const [oneClickLot, setOneClickLot] = React.useState("0.10")
   const [layoutNonce, setLayoutNonce] = React.useState(0)
-  const [showDrawingRail, setShowDrawingRail] = React.useState(true)
+  const [showDrawingRail, setShowDrawingRail] = React.useState(
+    () => (typeof window !== "undefined" ? window.innerWidth >= 768 : true),
+  )
 
   const precision = instrument?.price_precision ?? 5
   const pipSize = instrument?.pip_size ?? 0.0001
+
+  // Ordered UTC-second timestamps & interval for exact non-sticky coordinate projection
+  const barTimesSec = React.useMemo(
+    () => (candles?.bars ?? []).map((b) => Math.floor(b.start_time_us / 1_000_000)),
+    [candles],
+  )
+  const intervalSec = React.useMemo(() => {
+    const bars = candles?.bars ?? []
+    if (bars.length === 0) return 3600
+    const last = bars[bars.length - 1]
+    return Math.max(60, Math.floor((last.timestamp_us - last.start_time_us) / 1_000_000))
+  }, [candles])
 
   // Clear per-symbol drawings when symbol changes
   React.useEffect(() => {
@@ -147,34 +164,38 @@ export function ForexChartWorkspace({
     setCustomBoxes([])
   }, [instrument?.symbol])
 
-  // Convert active OPEN positions on this symbol into live Risk-Reward Boxes on the chart!
+  // Convert ONLY open positions that explicitly have TP or SL into live Risk-Reward Boxes!
+  // Positions opened without TP/SL (e.g. rapid spam One-Click BUY/SELL) show clean horizontal entry lines instead!
   const positionBoxes = React.useMemo<RiskRewardBox[]>(() => {
-    if (!instrument || !candles || candles.bars.length === 0) return []
-    const lastBar = candles.bars[candles.bars.length - 1]
-    const intervalSec = Math.max(60, Math.floor((lastBar.timestamp_us - lastBar.start_time_us) / 1_000_000))
+    if (!instrument || barTimesSec.length === 0) return []
+    const lastBarTime = barTimesSec[barTimesSec.length - 1]
     return openPositions
-      .filter((p) => p.symbol === instrument.symbol)
+      .filter((p) => p.symbol === instrument.symbol && (p.tp_price !== null || p.sl_price !== null))
       .map((p) => {
-        const start = toUtcSec(p.opened_at_us)
-        const end = (Math.max(toUtcSec(lastBar.start_time_us), start) + intervalSec * 12) as UTCTimestamp
-        const defaultTp =
-          p.side === "BUY" ? p.open_price + 30 * pipSize : p.open_price - 30 * pipSize
-        const defaultSl =
-          p.side === "BUY" ? p.open_price - 15 * pipSize : p.open_price + 15 * pipSize
+        const openedSec = Math.floor(p.opened_at_us / 1_000_000)
+        // Snap startTime strictly to the candle bar where this position was opened (never drifts ahead!)
+        let snapped = lastBarTime
+        for (let i = barTimesSec.length - 1; i >= 0; i--) {
+          if (barTimesSec[i] <= openedSec) {
+            snapped = barTimesSec[i]
+            break
+          }
+        }
+        const end = (snapped + intervalSec * 14) as UTCTimestamp
         return {
           id: `posbox-${p.position_id}`,
           positionId: p.position_id,
           side: p.side,
-          startTime: start,
+          startTime: snapped as UTCTimestamp,
           endTime: end,
           entryPrice: p.open_price,
-          targetPrice: p.tp_price ?? Number(defaultTp.toFixed(precision)),
-          stopPrice: p.sl_price ?? Number(defaultSl.toFixed(precision)),
+          targetPrice: p.tp_price,
+          stopPrice: p.sl_price,
           lotSize: p.lot_size,
           pipValueUsd: p.pip_value_usd,
         }
       })
-  }, [openPositions, instrument, candles, pipSize, precision])
+  }, [openPositions, instrument, barTimesSec, intervalSec])
 
   const allRrBoxes = React.useMemo(
     () => [...positionBoxes, ...customBoxes],
@@ -188,7 +209,7 @@ export function ForexChartWorkspace({
 
     const chart = createChart(el, {
       width: el.clientWidth,
-      height: Math.max(420, el.clientHeight),
+      height: Math.max(260, el.clientHeight),
       layout: {
         background: { type: ColorType.Solid, color: "#131722" },
         textColor: "#848e9c",
@@ -196,8 +217,8 @@ export function ForexChartWorkspace({
         fontSize: 11,
       },
       grid: {
-        vertLines: { color: "rgba(43,49,57,0.55)" },
-        horzLines: { color: "rgba(43,49,57,0.55)" },
+        vertLines: { color: "rgba(43,49,57,0.45)" },
+        horzLines: { color: "rgba(43,49,57,0.45)" },
       },
       crosshair: {
         mode: CrosshairMode.Normal,
@@ -212,7 +233,21 @@ export function ForexChartWorkspace({
         borderColor: "#2b3139",
         timeVisible: true,
         secondsVisible: false,
-        rightOffset: 16,
+        rightOffset: 24,
+        minBarSpacing: 0.15,
+        maxBarSpacing: 120,
+        shiftVisibleRangeOnNewBar: false,
+      },
+      handleScroll: {
+        mouseWheel: true,
+        pressedMouseMove: true,
+        horzTouchDrag: true,
+        vertTouchDrag: true,
+      },
+      handleScale: {
+        axisPressedMouseMove: { time: true, price: true },
+        mouseWheel: true,
+        pinch: true,
       },
     })
 
@@ -235,7 +270,7 @@ export function ForexChartWorkspace({
       if (!mainContainerRef.current || !chartRef.current) return
       chartRef.current.applyOptions({
         width: mainContainerRef.current.clientWidth,
-        height: Math.max(420, mainContainerRef.current.clientHeight),
+        height: Math.max(260, mainContainerRef.current.clientHeight),
       })
       setLayoutNonce((n) => n + 1)
     })
@@ -332,7 +367,7 @@ export function ForexChartWorkspace({
     }
   }, [liveBarTick, instrument?.symbol])
 
-  // Sync live Bid / Ask + open position Entry/TP/SL right-axis price lines
+  // Sync live Ask line + clean razor-thin Entry lines for naked positions (no TP/SL, e.g. rapid spam BUY/SELL!)
   React.useEffect(() => {
     const series = candleSeriesRef.current
     if (!series) return
@@ -357,7 +392,45 @@ export function ForexChartWorkspace({
         }),
       )
     }
-  }, [quote?.ask])
+
+    if (instrument) {
+      const nakedPositions = openPositions.filter(
+        (p) => p.symbol === instrument.symbol && p.tp_price === null && p.sl_price === null,
+      )
+      for (const p of nakedPositions) {
+        const isBuy = p.side === "BUY"
+        const pnlStr = `${p.floating_pnl_usd >= 0 ? "+" : "-"}$${Math.abs(p.floating_pnl_usd).toFixed(2)}`
+        priceLinesRef.current.push(
+          series.createPriceLine({
+            price: p.open_price,
+            color: isBuy ? "#2962ff" : "#f23645",
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: `${p.side} ${p.lot_size.toFixed(2)} (${pnlStr})`,
+          }),
+        )
+      }
+    }
+  }, [quote?.ask, openPositions, instrument?.symbol])
+
+  const zoomChartBy = (factor: number) => {
+    const chart = chartRef.current
+    if (!chart) return
+    const ts = chart.timeScale()
+    const current = ts.options().barSpacing
+    const next = Math.max(0.2, Math.min(115, current * factor))
+    ts.applyOptions({ barSpacing: next })
+    setLayoutNonce((n) => n + 1)
+  }
+
+  const resetChartZoom = () => {
+    const chart = chartRef.current
+    if (!chart) return
+    chart.timeScale().fitContent()
+    chart.priceScale("right").applyOptions({ autoScale: true })
+    setLayoutNonce((n) => n + 1)
+  }
 
   const spawnQuickBox = (side: ForexSide) => {
     if (!instrument || !quote || !candles || candles.bars.length === 0) return
@@ -417,9 +490,9 @@ export function ForexChartWorkspace({
       aria-label="Full-Bleed Real-Time Forex Chart"
       className="flex h-full min-h-0 flex-1 flex-col bg-[#131722]"
     >
-      {/* Slim TradingView Top Chart Toolbar (40px) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-bn-line bg-bn-bg px-2.5 py-1.5 select-none">
-        <div className="flex flex-wrap items-center gap-2">
+      {/* Slim Horizontally-Scrollable TradingView Top Chart Toolbar (Mobile-Friendly!) */}
+      <div className="flex flex-nowrap items-center justify-between gap-2 overflow-x-auto border-b border-bn-line bg-bn-bg px-2 py-1.5 select-none">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           {/* Symbol Selector Button -> Opens TradingView Symbol Search Modal (Image 5) */}
           <button
             type="button"
@@ -490,8 +563,36 @@ export function ForexChartWorkspace({
           </div>
         </div>
 
-        {/* Right: Real-Time Tick Stream Controls (Live Breathing Candles!) */}
-        <div className="flex items-center gap-1.5 text-[11px]">
+        {/* Right: Zoom Controls + Real-Time Tick Stream Controls */}
+        <div className="flex shrink-0 items-center gap-1 text-[11px] sm:gap-1.5">
+          {/* Quick Zoom Out / Zoom In / Fit (works smoothly on laptop & phone!) */}
+          <div className="flex items-center rounded border border-bn-line bg-bn-card p-0.5">
+            <button
+              type="button"
+              onClick={() => zoomChartBy(0.72)}
+              className="grid h-6 w-6 place-items-center rounded text-bn-sub hover:bg-bn-card2 hover:text-bn-text"
+              title="Zoom Out (perkecil candle)"
+            >
+              <ZoomOut className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => zoomChartBy(1.38)}
+              className="grid h-6 w-6 place-items-center rounded text-bn-sub hover:bg-bn-card2 hover:text-bn-text"
+              title="Zoom In (perbesar candle)"
+            >
+              <ZoomIn className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={resetChartZoom}
+              className="grid h-6 w-6 place-items-center rounded text-bn-sub hover:bg-bn-card2 hover:text-bn-yellow"
+              title="Reset tampilan chart (Fit Content)"
+            >
+              <Maximize2 className="h-3 w-3" />
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => void onSetStreamPlayback({ paused: !streamPaused })}
@@ -599,20 +700,25 @@ export function ForexChartWorkspace({
 
         {/* Center Full-Bleed Chart Column */}
         <div className="relative flex min-w-0 flex-1 flex-col">
-          {/* Active Candlestick Canvas + Floating One-Click + Drawings + TP/SL Boxes */}
-          <div className="relative min-h-[430px] flex-1 bg-[#131722]">
+          {/* Active Candlestick Canvas + Floating One-Click + Drawings + Clean TP/SL Zones */}
+          <div className="relative min-h-[260px] flex-1 bg-[#131722] sm:min-h-[420px]">
             <div ref={mainContainerRef} className="h-full w-full" />
 
-            {/* Interactive Drawing & Long/Short TP-SL Risk-Reward Overlay */}
+            {/* Interactive Drawing & Clean Image-2 TP-SL Overlay */}
             <ChartDrawingOverlay
               chart={chartRef.current}
               candleSeries={candleSeriesRef.current}
               containerRef={mainContainerRef}
+              barTimesSec={barTimesSec}
+              intervalSec={intervalSec}
               activeTool={activeTool}
               onToolComplete={() => setActiveTool("cursor")}
               drawings={drawings}
               onAddDrawing={(d) => setDrawings((prev) => [...prev, d])}
               onDeleteDrawing={(id) => setDrawings((prev) => prev.filter((d) => d.id !== id))}
+              onDeleteDrawingChain={(chainId) =>
+                setDrawings((prev) => prev.filter((d) => d.chainId !== chainId))
+              }
               rrBoxes={allRrBoxes}
               onChangeRrBox={handleUpdateRrBox}
               onDeleteRrBox={(id) => setCustomBoxes((prev) => prev.filter((b) => b.id !== id))}
@@ -718,8 +824,8 @@ export function ForexChartWorkspace({
               </div>
             )}
 
-            {/* MT5-Style Floating Bottom Quick Action Bar (Image 2!) */}
-            <div className="pointer-events-auto absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-bn-line bg-[#14161b]/95 px-2.5 py-1.5 text-[11px] shadow-2xl backdrop-blur-xs select-none">
+            {/* MT5-Style Floating Bottom Quick Action Bar (Compact & Phone-Safe) */}
+            <div className="pointer-events-auto absolute bottom-2 left-1/2 z-20 flex max-w-[96%] -translate-x-1/2 items-center gap-1 overflow-x-auto rounded-full border border-bn-line bg-[#14161b]/95 px-2 py-1 text-[10.5px] whitespace-nowrap shadow-2xl backdrop-blur-xs select-none sm:bottom-3 sm:gap-1.5 sm:px-2.5 sm:py-1.5 sm:text-[11px]">
               <button
                 type="button"
                 onClick={() => setShowDrawingRail((v) => !v)}

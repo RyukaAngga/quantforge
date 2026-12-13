@@ -166,8 +166,14 @@ export default function TerminalPage() {
         order_type: orderType,
         lot_size: Math.max(activeInstrument.min_lot, Number(box.lotSize.toFixed(2))),
         limit_or_stop_price: limitOrStop,
-        tp_price: Number(box.targetPrice.toFixed(activeInstrument.price_precision)),
-        sl_price: Number(box.stopPrice.toFixed(activeInstrument.price_precision)),
+        tp_price:
+          box.targetPrice !== null
+            ? Number(box.targetPrice.toFixed(activeInstrument.price_precision))
+            : null,
+        sl_price:
+          box.stopPrice !== null
+            ? Number(box.stopPrice.toFixed(activeInstrument.price_precision))
+            : null,
         acknowledge_context_warning: true,
       })
     },
@@ -245,14 +251,24 @@ export default function TerminalPage() {
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
+              {/* Mobile-only quick drawer toggles (replaces right rail on phones so chart stays 100% wide!) */}
+              <button
+                type="button"
+                onClick={() => toggleDrawer("watchlist")}
+                className="inline-flex items-center gap-1 rounded border border-bn-line bg-bn-card px-2 py-0.5 text-[10.5px] font-semibold text-bn-text md:hidden"
+              >
+                <List className="h-3 w-3" />
+                <span>Pairs</span>
+              </button>
               <button
                 type="button"
                 onClick={() => navigate("/positions")}
                 className="inline-flex items-center gap-1 rounded border border-bn-line bg-bn-card px-2 py-0.5 text-[10.5px] font-semibold text-bn-yellow hover:bg-bn-card2"
               >
                 <Briefcase className="h-3 w-3" />
-                <span>Buka Halaman Positions &amp; Bulk Ops →</span>
+                <span className="hidden sm:inline">Buka Halaman Positions &amp; Bulk Ops →</span>
+                <span className="sm:hidden">Positions →</span>
               </button>
             </div>
           </div>
@@ -336,8 +352,8 @@ export default function TerminalPage() {
           </aside>
         )}
 
-        {/* SLIM 42px TRADINGVIEW-STYLE RIGHT ICON RAIL (Interactive Sidebar Toggles!) */}
-        <div className="flex w-[42px] shrink-0 flex-col items-center gap-1.5 border-l border-bn-line bg-[#14161b] py-2.5 select-none">
+        {/* SLIM 42px TRADINGVIEW-STYLE RIGHT ICON RAIL (Desktop/Tablet; hidden on narrow phones for 100% chart width!) */}
+        <div className="hidden w-[42px] shrink-0 flex-col items-center gap-1.5 border-l border-bn-line bg-[#14161b] py-2.5 select-none md:flex">
           <RailButton
             active={rightDrawer === "watchlist"}
             onClick={() => toggleDrawer("watchlist")}
