@@ -255,15 +255,21 @@ function evaluateStrategiesOnTimeframe({ candles, timeframe, horizons, costBase,
       for (let i = 200; i + 1 + H < candles.length; i++) {
         if (i < nextFreeIdx) continue;
         const dec = decisions[i];
-        if (dec.action !== 'LONG' && dec.action !== 'SHORT') continue;
+        const dir =
+          dec.action === 'LONG_HYPOTHESIS'
+            ? 'LONG'
+            : dec.action === 'SHORT_HYPOTHESIS'
+              ? 'SHORT'
+              : null;
+        if (!dir) continue;
 
         const entryP = Number.parseFloat(candles[i + 1].open);
         const exitP = Number.parseFloat(candles[i + 1 + H].open);
         if (!Number.isFinite(entryP) || !Number.isFinite(exitP) || entryP <= 0 || exitP <= 0) continue;
 
-        const r1 = computeExecutableNetReturn(dec.action, entryP, exitP, costBase);
-        const r15 = computeExecutableNetReturn(dec.action, entryP, exitP, cost15);
-        const gross = dec.action === 'LONG' ? exitP / entryP - 1 : 1 - exitP / entryP;
+        const r1 = computeExecutableNetReturn(dir, entryP, exitP, costBase);
+        const r15 = computeExecutableNetReturn(dir, entryP, exitP, cost15);
+        const gross = dir === 'LONG' ? exitP / entryP - 1 : 1 - exitP / entryP;
         trades.push({
           timestamp_us: candles[i].timestamps.event_time,
           net_return: r1.net_return_exact,
