@@ -532,22 +532,22 @@ async function main() {
       const dsr =
         r.raw_returns.length >= 10
           ? evaluateDeflatedSharpe({
-              returns: r.raw_returns,
+              trade_returns: r.raw_returns,
               n_trials: nTrials,
-              cross_sectional_sharpe_variance: Math.max(varSr, 1e-6),
-              annualization_factor: 1,
+              trial_sharpe_variance: Math.max(varSr, 1e-6),
             })
           : null;
+      const dsrProb = dsr?.deflated_sharpe_ratio ?? 0;
       const { raw_returns: _drop, ...clean } = r;
       const passesScreening =
         clean.trade_count >= 50 &&
         clean.mean_net_return_pct > 0 &&
         clean.ci95_low_pct > 0 &&
         clean.cost_1_5x_pct > 0 &&
-        (dsr?.deflated_sharpe_probability ?? 0) >= 0.95;
+        dsrProb >= 0.95;
       return {
         ...clean,
-        dsr_prob: dsr?.deflated_sharpe_probability ?? 0,
+        dsr_prob: dsrProb,
         passes_strict_screening: passesScreening,
       };
     })
