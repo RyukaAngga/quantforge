@@ -97,6 +97,7 @@ export {
 export {
   CANONICAL_ALL_V1,
   CANDLE_OHLCV_STATS_V1,
+  CANDLE_FLOW_V1,
   OHLCV_ONLY_V1,
   resolveFeatureSet,
   extractStrictActiveFeatures,
@@ -177,3 +178,18 @@ export type {
   HoldoutFinalVerdict,
   HoldoutVerdictInputs,
 } from './study/CalibrationAndFdr.js';
+
+export {
+  MIN_FLOW_SHUFFLE_BLOCK_SIZE,
+  generateFlowShuffleIndices,
+  computePairedFeatureSetDiffBootstrap,
+  computeDirectionalBreakevenDiagnostics,
+  evaluatePrereg002DevDecision,
+} from './study/Prereg002Diagnostics.js';
+export type {
+  PairedFeatureSetBootstrapResult,
+  DirectionalBreakevenDiagnostics,
+  Prereg002DevStatus,
+  Prereg002DevDecisionInputs,
+  Prereg002DevDecisionResult,
+} from './study/Prereg002Diagnostics.js';

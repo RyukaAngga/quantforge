@@ -208,6 +208,71 @@ export default function StrategyLabPage() {
         </div>
       </section>
 
+      {/* Preregistered Empirical Studies Comparison (PREREG-001 vs PREREG-002) */}
+      <section className="rounded-md border border-bn-line bg-bn-card/45 p-3">
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="text-[12px] font-semibold text-bn-text">
+            Preregistered Empirical Studies — PREREG-001 vs PREREG-002 (BTC/USDT 1m · 36 Folds)
+          </div>
+          <span className="rounded bg-bn-yellow/15 px-2 py-0.5 text-[10px] font-semibold text-bn-yellow">
+            Dual Hold-Out Locks: LOCKED (unlock_count = 0)
+          </span>
+        </div>
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <div className="rounded border border-bn-line/80 bg-bn-bg p-3 text-[11px]">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-bn-text">PREREG-001 · candle-ohlcv-stats-v1.0.0 (21 Fitur)</span>
+              <span className="rounded bg-bn-red/15 px-1.5 py-0.5 text-[9.5px] font-bold text-bn-red">
+                DEV-NOT-PROCEED
+              </span>
+            </div>
+            <div className="tnum mt-2 grid grid-cols-3 gap-2 text-[10.5px]">
+              <div>
+                <div className="text-bn-sub">Selected Trades</div>
+                <div className="font-semibold text-bn-text">3,891</div>
+              </div>
+              <div>
+                <div className="text-bn-sub">Mean Net Return</div>
+                <div className="font-semibold text-bn-red">-0.1198%</div>
+              </div>
+              <div>
+                <div className="text-bn-sub">Positive Folds</div>
+                <div className="font-semibold text-bn-text">0 / 36</div>
+              </div>
+            </div>
+            <p className="mt-2 text-[10.5px] text-bn-sub">
+              Model memprediksi volatilitas (win rate desil naik 17.11% → 31.21%) tetapi arah kotor ~0%, sehingga tergerus biaya round-trip 12 bps.
+            </p>
+          </div>
+
+          <div className="rounded border border-bn-yellow/40 bg-bn-bg p-3 text-[11px]">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-bn-text">PREREG-002 · candle-flow-v1.0.0 (23 Fitur)</span>
+              <span className="rounded bg-bn-yellow/15 px-1.5 py-0.5 text-[9.5px] font-bold text-bn-yellow">
+                LOCKED · READY FOR DEV
+              </span>
+            </div>
+            <div className="tnum mt-2 grid grid-cols-3 gap-2 text-[10.5px]">
+              <div>
+                <div className="text-bn-sub">New Order-Flow</div>
+                <div className="font-semibold text-bn-green">+2 Taker-Buy</div>
+              </div>
+              <div>
+                <div className="text-bn-sub">Decision Gate</div>
+                <div className="font-semibold text-bn-text">3-State (8 Krit.)</div>
+              </div>
+              <div>
+                <div className="text-bn-sub">Flow Placebo</div>
+                <div className="font-semibold text-bn-text">Block ≥ 61 bars</div>
+              </div>
+            </div>
+            <p className="mt-2 text-[10.5px] text-bn-sub">
+              Menambahkan <code className="text-bn-text">buy_volume_ratio</code> & <code className="text-bn-text">volume_imbalance</code> (kolom 9–10 kline), uji berpasangan 23 vs 21 fitur, serta diagnostik akurasi impas 50% + 12/(2m).
+            </p>
+          </div>
+        </div>
+      </section>
+
       {/* Pairwise Confluence Matrix */}
       <section className="rounded-md border border-bn-line bg-bn-card/45 p-3">
         <div className="mb-2.5 text-[12px] font-semibold text-bn-text">

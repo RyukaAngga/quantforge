@@ -24,4 +24,8 @@ export interface CanonicalCandleEvent extends BaseMarketEvent {
   trade_count: number;
   /** Indicates whether the candle period is closed/finalized */
   is_closed: boolean;
+  /** Optional taker-buy base asset volume from exchange klines (Phase 5.3 / PREREG-002) */
+  taker_buy_base_volume?: string;
+  /** Optional taker-buy quote asset volume from exchange klines (Phase 5.3 / PREREG-002) */
+  taker_buy_quote_volume?: string;
 }

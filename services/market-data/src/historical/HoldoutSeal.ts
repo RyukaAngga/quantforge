@@ -299,3 +299,23 @@ export async function unlockHoldoutVerified(
     expected_preregistration_sha256: params.expected_preregistration_sha256,
   });
 }
+
+/**
+ * PREREG-002 Section 6.1 — Dual Hold-Out Lock Guard.
+ * Hold-out may be opened at most ONCE across the entire research program (PREREG-001 + PREREG-002).
+ * Rejects immediately if ANY lock in the set has `unlock_count > 0` or `status !== 'LOCKED'`.
+ */
+export function assertDualHoldoutLocksClean(locks: readonly HoldoutLockFile[]): void {
+  if (!Array.isArray(locks) || locks.length === 0) {
+    throw new Error('DUAL_HOLDOUT_LOCK_VIOLATION: expected at least one hold-out lock file');
+  }
+  for (let i = 0; i < locks.length; i++) {
+    const lock = locks[i];
+    validateHoldoutLock(lock);
+    if (lock.unlock_count > 0 || lock.status !== 'LOCKED') {
+      throw new Error(
+        `DUAL_HOLDOUT_LOCK_VIOLATION: lock[${i}] (prereg=${lock.preregistration_sha256.slice(0, 12)}) already has status=${lock.status}, unlock_count=${lock.unlock_count}; sibling studies are barred from reopening hold-out`,
+      );
+    }
+  }
+}

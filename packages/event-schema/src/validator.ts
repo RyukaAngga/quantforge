@@ -60,6 +60,8 @@ export const CanonicalCandleEventSchema = BaseMarketEventSchema.extend({
   quote_volume: decimalStringSchema,
   trade_count: z.number().int().nonnegative(),
   is_closed: z.boolean(),
+  taker_buy_base_volume: decimalStringSchema.optional(),
+  taker_buy_quote_volume: decimalStringSchema.optional(),
 }).refine((c) => c.start_time < c.end_time, {
   message: 'Candle start_time must be strictly less than end_time',
 });

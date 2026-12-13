@@ -15,6 +15,7 @@ import {
 import {
   DATASET_MANIFEST_SCHEMA_VERSION,
   IGNORED_KLINE_COLUMNS,
+  IGNORED_KLINE_COLUMNS_WITH_FLOW,
   type DatasetFileManifestEntry,
   type DatasetManifest,
 } from './DatasetManifest.js';
@@ -48,6 +49,8 @@ export interface ExchangeKlineCsvAdapterOptions {
     filePath: string,
     options?: { highWaterMark?: number },
   ) => fs.ReadStream;
+  /** Phase 5.3 / PREREG-002 opt-in: parse columns 9-10 into taker_buy_base_volume & taker_buy_quote_volume (default false for 5.2a/PREREG-001 backward compatibility). */
+  readonly includeTakerBuyVolume?: boolean;
 }
 
 export interface ExchangeKlineLoadResult {
@@ -139,6 +142,7 @@ export class ExchangeKlineCsvAdapter {
   private readonly holdoutLockPath?: string;
   private readonly maxCloseTimeMismatchFraction: number;
   private readonly extremeReturnThreshold: number;
+  private readonly includeTakerBuyVolume: boolean;
   private readonly readStreamFactory: (
     filePath: string,
     options?: { highWaterMark?: number },
@@ -159,6 +163,7 @@ export class ExchangeKlineCsvAdapter {
     this.holdoutLockPath = options.holdoutLockPath;
     this.maxCloseTimeMismatchFraction = options.maxCloseTimeMismatchFraction ?? 0.01;
     this.extremeReturnThreshold = options.extremeReturnThreshold ?? 0.05;
+    this.includeTakerBuyVolume = options.includeTakerBuyVolume ?? false;
     this.readStreamFactory = options.readStreamFactory ?? fs.createReadStream;
   }
 
@@ -227,7 +232,9 @@ export class ExchangeKlineCsvAdapter {
       instrument: this.instrument,
       interval: this.interval,
       interval_us: this.intervalUs,
-      ignored_columns: IGNORED_KLINE_COLUMNS,
+      ignored_columns: this.includeTakerBuyVolume
+        ? IGNORED_KLINE_COLUMNS_WITH_FLOW
+        : IGNORED_KLINE_COLUMNS,
       files: fileManifestEntries,
       dataset_identity_raw: datasetIdentityRaw,
     };
@@ -374,8 +381,8 @@ export class ExchangeKlineCsvAdapter {
         );
       }
       const tradeCount = Number.parseInt(tradeCountStr, 10);
-      parseStrictDecimal(takerBuyBaseStr, 'taker_buy_base_asset_volume', filename, lineNum);
-      parseStrictDecimal(takerBuyQuoteStr, 'taker_buy_quote_asset_volume', filename, lineNum);
+      const takerBuyBase = parseStrictDecimal(takerBuyBaseStr, 'taker_buy_base_asset_volume', filename, lineNum);
+      const takerBuyQuote = parseStrictDecimal(takerBuyQuoteStr, 'taker_buy_quote_asset_volume', filename, lineNum);
       parseStrictDecimal(ignoreStr, 'ignore', filename, lineNum);
 
       // Price positivity
@@ -399,6 +406,19 @@ export class ExchangeKlineCsvAdapter {
         throw new Error(
           `INVALID_VOLUME: volume and quote_volume must be >= 0 (vol=${volStr}, quoteVol=${quoteVolStr}) at ${filename}:${lineNum}`,
         );
+      }
+
+      if (this.includeTakerBuyVolume) {
+        if (
+          takerBuyBase < 0 ||
+          takerBuyQuote < 0 ||
+          takerBuyBase > volume * (1 + 1e-9) ||
+          takerBuyQuote > quoteVolume * (1 + 1e-9)
+        ) {
+          throw new Error(
+            `INVALID_TAKER_BUY_VOLUME: taker buy volume out of bounds [0, total] (takerBuyBase=${takerBuyBaseStr}, vol=${volStr}) at ${filename}:${lineNum}`,
+          );
+        }
       }
 
       // CanonicalCandleEvent mapping (matches HistoricalFileProvider.ts:103-128)
@@ -426,6 +446,12 @@ export class ExchangeKlineCsvAdapter {
         quote_volume: quoteVolStr,
         trade_count: tradeCount,
         is_closed: true,
+        ...(this.includeTakerBuyVolume
+          ? {
+              taker_buy_base_volume: takerBuyBaseStr,
+              taker_buy_quote_volume: takerBuyQuoteStr,
+            }
+          : {}),
       });
 
       if (firstStartUs === null) firstStartUs = startTimeUs;
@@ -484,7 +510,9 @@ export class ExchangeKlineCsvAdapter {
         first_start_time_us: firstStartUs,
         last_start_time_us: lastStartUs,
         close_time_mismatch_count: closeTimeMismatchCount,
-        ignored_columns: IGNORED_KLINE_COLUMNS,
+        ignored_columns: this.includeTakerBuyVolume
+          ? IGNORED_KLINE_COLUMNS_WITH_FLOW
+          : IGNORED_KLINE_COLUMNS,
       },
       qualitySummary: {
         filename,

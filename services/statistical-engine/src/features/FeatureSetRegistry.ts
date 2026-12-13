@@ -4,11 +4,13 @@ import { CANONICAL_FEATURE_NAMES } from './MetaFeatureBuilder.js';
 
 export const CANONICAL_ALL_V1 = 'v1.0.0' as const;
 export const CANDLE_OHLCV_STATS_V1 = 'candle-ohlcv-stats-v1.0.0' as const;
+export const CANDLE_FLOW_V1 = 'candle-flow-v1.0.0' as const;
 export const OHLCV_ONLY_V1 = 'ohlcv-only-v1.0.0' as const;
 
 export type KnownFeatureSetVersion =
   | typeof CANONICAL_ALL_V1
   | typeof CANDLE_OHLCV_STATS_V1
+  | typeof CANDLE_FLOW_V1
   | typeof OHLCV_ONLY_V1;
 
 export interface FeatureSetDefinition {
@@ -72,6 +74,7 @@ const REGISTRY: Readonly<Record<string, FeatureSetDefinition>> = Object.freeze({
     (f) => !CANDLE_OHLCV_STATS_EXCLUDED.has(f),
     true,
   ),
+  [CANDLE_FLOW_V1]: makeDefinition(CANDLE_FLOW_V1, () => true, true),
   [OHLCV_ONLY_V1]: makeDefinition(OHLCV_ONLY_V1, (f) => OHLCV_ONLY_INCLUDED.has(f), true),
 });
 
