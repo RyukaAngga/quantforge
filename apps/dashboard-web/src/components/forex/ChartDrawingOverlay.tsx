@@ -103,11 +103,13 @@ export function ChartDrawingOverlay({
 
   const precision = instrument?.price_precision ?? 5
   const pipSize = instrument?.pip_size ?? 0.0001
+  const lastChainClickRef = React.useRef<{ x: number; y: number; timeMs: number } | null>(null)
 
   // Reset active chain whenever user switches tool or presses Esc
   React.useEffect(() => {
     setDraftP1(null)
     setHoverPt(null)
+    lastChainClickRef.current = null
   }, [activeTool])
   const openPosMap = React.useMemo(
     () => new Map(openPositions.map((p) => [p.position_id, p])),
@@ -252,33 +254,39 @@ export function ChartDrawingOverlay({
     }
 
     // Continuous chained drawing for Trendline & Arrow:
-    // Click 1 sets start; each next single click commits segment & chains from that point;
-    // Double-click (or Esc / right-click) releases the tool cleanly without duplicate zero-length segments!
+    // Click 1 sets start; each next single click locks segment & chains from that endpoint;
+    // Double-click at the same spot (or Esc / right-click) releases cleanly!
     if (activeTool === "trendline" || activeTool === "arrow") {
-      if (ev.detail >= 2) {
+      const nowMs = Date.now()
+      const prevClick = lastChainClickRef.current
+      const distPx = prevClick ? Math.hypot(ev.clientX - prevClick.x, ev.clientY - prevClick.y) : Infinity
+      const isDoubleClickSameSpot =
+        Boolean(draftP1 && prevClick) && distPx < 10 && nowMs - (prevClick?.timeMs ?? 0) < 450
+
+      if (isDoubleClickSameSpot) {
         setDraftP1(null)
         setHoverPt(null)
+        lastChainClickRef.current = null
         onToolComplete()
         return
       }
+
+      lastChainClickRef.current = { x: ev.clientX, y: ev.clientY, timeMs: nowMs }
+
       if (!draftP1) {
         setDraftP1(pt)
         setHoverPt(pt)
       } else {
-        const isSamePoint =
-          draftP1.time === pt.time && Math.abs(draftP1.price - pt.price) < pipSize * 0.1
-        if (!isSamePoint) {
-          onAddDrawing({
-            id: `drw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            type: activeTool,
-            p1: draftP1,
-            p2: pt,
-            color: activeTool === "trendline" ? "#fcd535" : "#38bdf8",
-          })
-          // Chain next segment seamlessly from the clicked endpoint!
-          setDraftP1(pt)
-          setHoverPt(pt)
-        }
+        onAddDrawing({
+          id: `drw-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+          type: activeTool,
+          p1: draftP1,
+          p2: pt,
+          color: activeTool === "trendline" ? "#fcd535" : "#38bdf8",
+        })
+        // Chain next segment immediately from the clicked endpoint!
+        setDraftP1(pt)
+        setHoverPt(pt)
       }
       return
     }
@@ -305,6 +313,7 @@ export function ChartDrawingOverlay({
       ev.stopPropagation()
       setDraftP1(null)
       setHoverPt(null)
+      lastChainClickRef.current = null
       onToolComplete()
     }
   }
@@ -330,13 +339,16 @@ export function ChartDrawingOverlay({
   const renderDrawing = (d: ChartDrawing, isPreview = false) => {
     const a = anchorToXY(d.p1)
     if (!a) return null
+    const interactive = !isPreview && activeTool === "cursor"
+    const gClass = interactive ? "pointer-events-auto cursor-pointer" : "pointer-events-none"
 
     if (d.type === "hline") {
       return (
         <g
           key={d.id}
-          className="pointer-events-auto cursor-pointer"
+          className={gClass}
           onClick={(e) => {
+            if (!interactive) return
             e.stopPropagation()
             setSelectedDrawingId(selectedDrawingId === d.id ? null : d.id)
           }}
@@ -371,8 +383,9 @@ export function ChartDrawingOverlay({
         <g
           key={d.id}
           opacity={isPreview ? 0.75 : 1}
-          className="pointer-events-auto cursor-pointer"
+          className={gClass}
           onClick={(e) => {
+            if (!interactive) return
             e.stopPropagation()
             setSelectedDrawingId(selectedDrawingId === d.id ? null : d.id)
           }}
@@ -415,8 +428,9 @@ export function ChartDrawingOverlay({
         <g
           key={d.id}
           opacity={isPreview ? 0.65 : 1}
-          className="pointer-events-auto cursor-pointer"
+          className={gClass}
           onClick={(e) => {
+            if (!interactive) return
             e.stopPropagation()
             setSelectedDrawingId(selectedDrawingId === d.id ? null : d.id)
           }}
@@ -440,7 +454,7 @@ export function ChartDrawingOverlay({
       const pStart = d.p1.price
       const pEnd = d.p2!.price
       return (
-        <g key={d.id} opacity={isPreview ? 0.75 : 1}>
+        <g key={d.id} opacity={isPreview ? 0.75 : 1} className="pointer-events-none">
           {FIB_LEVELS.map((lvl) => {
             const p = pEnd + (pStart - pEnd) * lvl.ratio
             const y = candleSeries?.priceToCoordinate(p)

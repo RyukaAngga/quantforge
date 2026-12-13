@@ -713,8 +713,8 @@ export function ForexChartWorkspace({
             {activeTool !== "cursor" && (
               <div className="pointer-events-none absolute top-2.5 left-1/2 z-20 -translate-x-1/2 rounded-full border border-bn-yellow/60 bg-bn-bg/90 px-3 py-1 text-[11px] font-semibold text-bn-yellow shadow-lg">
                 {activeTool === "trendline" || activeTool === "arrow"
-                  ? `Mode Gambar: ${DRAWING_TOOLS.find((t) => t.id === activeTool)?.label} — Klik 1x untuk sambung titik · Klik 2x (atau Esc) untuk lepas`
-                  : `Mode Gambar: ${DRAWING_TOOLS.find((t) => t.id === activeTool)?.label} — Klik di chart (Esc batal)`}
+                  ? "Klik: sambung · Klik 2× / Esc: lepas"
+                  : `${DRAWING_TOOLS.find((t) => t.id === activeTool)?.label} · Esc batal`}
               </div>
             )}
 
