@@ -651,6 +651,70 @@ export class ForexPaperBroker {
     return open.map((p) => this.closePosition(p.position_id, 'MANUAL_CLOSE', quotes, timestampUs));
   }
 
+  cancelAllPendingOrders(accountId = DEFAULT_ACCOUNT_ID): FxOrder[] {
+    const pending = this.db.listOrders(accountId, 'PENDING');
+    return pending.map((o) => this.cancelPendingOrder(o.order_id));
+  }
+
+  /**
+   * Bulk Operations for dedicated Positions & Portfolio page (MT5 / cTrader style):
+   * - CLOSE_ALL: close all open positions
+   * - CLOSE_PROFITABLE: close only open positions with floating_pnl_usd > 0
+   * - CLOSE_LOSING: close only open positions with floating_pnl_usd < 0
+   * - CLOSE_SELECTED: close explicitly selected position_ids
+   * - SET_ALL_BEP: move SL to Break-Even for every open position currently in profit above BEP
+   */
+  bulkOperatePositions(
+    action: 'CLOSE_ALL' | 'CLOSE_PROFITABLE' | 'CLOSE_LOSING' | 'SET_ALL_BEP' | 'CLOSE_SELECTED',
+    quotes: ReadonlyMap<string, FxQuote>,
+    timestampUs: number,
+    positionIds?: readonly string[],
+    accountId = DEFAULT_ACCOUNT_ID,
+  ): {
+    readonly affected_count: number;
+    readonly skipped_count: number;
+    readonly closed_positions: FxPosition[];
+    readonly updated_positions: FxPosition[];
+  } {
+    const liveOpen = this.getLiveOpenPositions(quotes, accountId);
+    const idSet = positionIds ? new Set(positionIds) : null;
+    const closed: FxPosition[] = [];
+    const updated: FxPosition[] = [];
+    let skipped = 0;
+
+    if (action === 'SET_ALL_BEP') {
+      const targets = idSet ? liveOpen.filter((p) => idSet.has(p.position_id)) : liveOpen;
+      for (const pos of targets) {
+        try {
+          updated.push(this.setBreakEven(pos.position_id, quotes));
+        } catch {
+          skipped++;
+        }
+      }
+      return { affected_count: updated.length, skipped_count: skipped, closed_positions: closed, updated_positions: updated };
+    }
+
+    let targets = liveOpen;
+    if (action === 'CLOSE_PROFITABLE') {
+      targets = liveOpen.filter((p) => p.floating_pnl_usd > 0);
+    } else if (action === 'CLOSE_LOSING') {
+      targets = liveOpen.filter((p) => p.floating_pnl_usd < 0);
+    } else if (action === 'CLOSE_SELECTED') {
+      targets = idSet ? liveOpen.filter((p) => idSet.has(p.position_id)) : [];
+    }
+
+    for (const pos of targets) {
+      closed.push(this.closePosition(pos.position_id, 'MANUAL_CLOSE', quotes, timestampUs));
+    }
+
+    return {
+      affected_count: closed.length,
+      skipped_count: liveOpen.length - targets.length,
+      closed_positions: closed,
+      updated_positions: updated,
+    };
+  }
+
   /**
    * 6-Step Deterministic Bar / Tick Evaluator:
    * 1. Pending Order Triggers (BUY_LIMIT, SELL_LIMIT, BUY_STOP, SELL_STOP) + Gap Fill

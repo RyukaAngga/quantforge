@@ -13,18 +13,32 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts"
 import {
+  ArrowUpRight,
+  ChevronDown,
+  Crosshair,
   Eye,
   EyeOff,
-  FastForward,
-  GripHorizontal,
+  GitBranch,
+  Minus,
   Pause,
   Play,
-  RotateCcw,
   SlidersHorizontal,
+  Square,
   StepForward,
+  Trash2,
+  TrendingDown,
+  TrendingUp,
+  Undo2,
   X,
 } from "lucide-react"
 import { getCatalogEntry } from "@/components/forex/indicatorCatalog"
+import {
+  ChartDrawingOverlay,
+  type ChartDrawing,
+  type DrawingTool,
+  type RiskRewardBox,
+} from "@/components/forex/ChartDrawingOverlay"
+import type { LiveCandleTickPayload } from "@/context/FxTerminalContext"
 import type {
   ActiveIndicatorConfig,
   CandlesResponse,
@@ -50,20 +64,23 @@ interface ForexChartWorkspaceProps {
   instrument: FxInstrumentMeta | null
   quote: FxQuote | null
   candles: CandlesResponse | null
+  liveBarTick: LiveCandleTickPayload | null
   timeframe: TimeframeKey
   onSelectTimeframe: (tf: TimeframeKey) => void
+  streamPaused: boolean
+  streamSpeed: 1 | 3 | 10
+  onSetStreamPlayback: (opts: { paused?: boolean; speed?: 1 | 3 | 10 }) => Promise<void>
   activeIndicators: ActiveIndicatorConfig[]
   onToggleIndicatorVisibility: (id: string) => void
   onRemoveIndicator: (id: string) => void
   onOpenIndicatorsModal: () => void
+  onOpenSymbolModal: () => void
+  onOpenOrderTicket: (side?: ForexSide) => void
   openPositions: OpenPositionLiveView[]
-  focusedPositionId: string | null
-  draftOverlay: ChartDraftOverlay
-  onDragDraftTpSl: (kind: "tp" | "sl", newPrice: number) => void
   onDragPositionTpSl: (positionId: string, tp: number | null, sl: number | null) => Promise<void>
+  onExecuteChartBox: (box: RiskRewardBox) => Promise<void>
   onOneClickOrder: (side: ForexSide, lot: number) => Promise<void>
   onStepReplay: (steps: number) => Promise<void>
-  onResetReplay: () => Promise<void>
   isOfflineReplay: boolean
 }
 
@@ -73,24 +90,39 @@ function toUtcSec(tsUs: number): UTCTimestamp {
   return Math.floor(tsUs / 1_000_000) as UTCTimestamp
 }
 
+function splitPipette(price: number, precision: number): { main: string; pip: string; sub: string } {
+  const s = price.toFixed(precision)
+  if (precision >= 3) {
+    return {
+      main: s.slice(0, -3),
+      pip: s.slice(-3, -1),
+      sub: s.slice(-1),
+    }
+  }
+  return { main: s.slice(0, -1), pip: s.slice(-1), sub: "" }
+}
+
 export function ForexChartWorkspace({
   instrument,
   quote,
   candles,
+  liveBarTick,
   timeframe,
   onSelectTimeframe,
+  streamPaused,
+  streamSpeed,
+  onSetStreamPlayback,
   activeIndicators,
   onToggleIndicatorVisibility,
   onRemoveIndicator,
   onOpenIndicatorsModal,
+  onOpenSymbolModal,
+  onOpenOrderTicket,
   openPositions,
-  focusedPositionId,
-  draftOverlay,
-  onDragDraftTpSl,
   onDragPositionTpSl,
+  onExecuteChartBox,
   onOneClickOrder,
   onStepReplay,
-  onResetReplay,
   isOfflineReplay,
 }: ForexChartWorkspaceProps) {
   const mainContainerRef = React.useRef<HTMLDivElement>(null)
@@ -99,100 +131,118 @@ export function ForexChartWorkspace({
   const overlaySeriesRef = React.useRef<ISeriesApi<"Line">[]>([])
   const priceLinesRef = React.useRef<IPriceLine[]>([])
 
+  const [activeTool, setActiveTool] = React.useState<DrawingTool>("cursor")
+  const [drawings, setDrawings] = React.useState<ChartDrawing[]>([])
+  const [customBoxes, setCustomBoxes] = React.useState<RiskRewardBox[]>([])
   const [oneClickLot, setOneClickLot] = React.useState("0.10")
-  const [autoPlay, setAutoPlay] = React.useState(false)
-  const [dragState, setDragState] = React.useState<{
-    target: "draft" | "position"
-    positionId?: string
-    kind: "tp" | "sl"
-    price: number
-  } | null>(null)
-  const [handleY, setHandleY] = React.useState<{ tp: number | null; sl: number | null }>({
-    tp: null,
-    sl: null,
-  })
-
-  // Which open position (if any on this symbol) is highlighted for chart drag
-  const symbolOpenPositions = React.useMemo(
-    () => openPositions.filter((p) => p.symbol === instrument?.symbol),
-    [openPositions, instrument?.symbol],
-  )
-  const activeDragPosition = React.useMemo(() => {
-    if (focusedPositionId) {
-      const found = symbolOpenPositions.find((p) => p.position_id === focusedPositionId)
-      if (found) return found
-    }
-    return symbolOpenPositions[0] ?? null
-  }, [symbolOpenPositions, focusedPositionId])
+  const [layoutNonce, setLayoutNonce] = React.useState(0)
+  const [showDrawingRail, setShowDrawingRail] = React.useState(true)
 
   const precision = instrument?.price_precision ?? 5
   const pipSize = instrument?.pip_size ?? 0.0001
 
-  // Auto-play replay interval (1 bar every 1.2s when enabled)
+  // Clear per-symbol drawings when symbol changes
   React.useEffect(() => {
-    if (!autoPlay || !isOfflineReplay) return
-    const timer = window.setInterval(() => {
-      void onStepReplay(1)
-    }, 1200)
-    return () => window.clearInterval(timer)
-  }, [autoPlay, isOfflineReplay, onStepReplay])
+    setDrawings([])
+    setCustomBoxes([])
+  }, [instrument?.symbol])
 
-  // Initialize main lightweight-charts v5 instance once
+  // Convert active OPEN positions on this symbol into live Risk-Reward Boxes on the chart!
+  const positionBoxes = React.useMemo<RiskRewardBox[]>(() => {
+    if (!instrument || !candles || candles.bars.length === 0) return []
+    const lastBar = candles.bars[candles.bars.length - 1]
+    const intervalSec = Math.max(60, Math.floor((lastBar.timestamp_us - lastBar.start_time_us) / 1_000_000))
+    return openPositions
+      .filter((p) => p.symbol === instrument.symbol)
+      .map((p) => {
+        const start = toUtcSec(p.opened_at_us)
+        const end = (Math.max(toUtcSec(lastBar.start_time_us), start) + intervalSec * 12) as UTCTimestamp
+        const defaultTp =
+          p.side === "BUY" ? p.open_price + 30 * pipSize : p.open_price - 30 * pipSize
+        const defaultSl =
+          p.side === "BUY" ? p.open_price - 15 * pipSize : p.open_price + 15 * pipSize
+        return {
+          id: `posbox-${p.position_id}`,
+          positionId: p.position_id,
+          side: p.side,
+          startTime: start,
+          endTime: end,
+          entryPrice: p.open_price,
+          targetPrice: p.tp_price ?? Number(defaultTp.toFixed(precision)),
+          stopPrice: p.sl_price ?? Number(defaultSl.toFixed(precision)),
+          lotSize: p.lot_size,
+          pipValueUsd: p.pip_value_usd,
+        }
+      })
+  }, [openPositions, instrument, candles, pipSize, precision])
+
+  const allRrBoxes = React.useMemo(
+    () => [...positionBoxes, ...customBoxes],
+    [positionBoxes, customBoxes],
+  )
+
+  // Initialize spacious TradingView-style lightweight-charts v5 canvas
   React.useEffect(() => {
     const el = mainContainerRef.current
     if (!el) return
 
     const chart = createChart(el, {
       width: el.clientWidth,
-      height: Math.max(300, el.clientHeight),
+      height: Math.max(420, el.clientHeight),
       layout: {
-        background: { type: ColorType.Solid, color: "#14161b" },
+        background: { type: ColorType.Solid, color: "#131722" },
         textColor: "#848e9c",
         fontFamily: '"IBM Plex Sans", Inter, sans-serif',
         fontSize: 11,
       },
       grid: {
-        vertLines: { color: "#1e2329" },
-        horzLines: { color: "#1e2329" },
+        vertLines: { color: "rgba(43,49,57,0.55)" },
+        horzLines: { color: "rgba(43,49,57,0.55)" },
       },
       crosshair: {
         mode: CrosshairMode.Normal,
-        vertLine: { color: "#474d57", labelBackgroundColor: "#2b3139" },
-        horzLine: { color: "#474d57", labelBackgroundColor: "#2b3139" },
+        vertLine: { color: "#5d6573", labelBackgroundColor: "#2b3139" },
+        horzLine: { color: "#5d6573", labelBackgroundColor: "#2b3139" },
       },
       rightPriceScale: {
         borderColor: "#2b3139",
-        scaleMargins: { top: 0.12, bottom: 0.14 },
+        scaleMargins: { top: 0.14, bottom: 0.14 },
       },
       timeScale: {
         borderColor: "#2b3139",
         timeVisible: true,
         secondsVisible: false,
+        rightOffset: 16,
       },
     })
 
     const candleSeries = chart.addSeries(CandlestickSeries, {
-      upColor: "#0ecb81",
-      downColor: "#f6465d",
-      borderUpColor: "#0ecb81",
-      borderDownColor: "#f6465d",
-      wickUpColor: "#0ecb81",
-      wickDownColor: "#f6465d",
+      upColor: "#089981",
+      downColor: "#f23645",
+      borderUpColor: "#089981",
+      borderDownColor: "#f23645",
+      wickUpColor: "#089981",
+      wickDownColor: "#f23645",
     })
 
     chartRef.current = chart
     candleSeriesRef.current = candleSeries
 
+    const onRangeChange = () => setLayoutNonce((n) => n + 1)
+    chart.timeScale().subscribeVisibleLogicalRangeChange(onRangeChange)
+
     const ro = new ResizeObserver(() => {
       if (!mainContainerRef.current || !chartRef.current) return
       chartRef.current.applyOptions({
         width: mainContainerRef.current.clientWidth,
-        height: Math.max(300, mainContainerRef.current.clientHeight),
+        height: Math.max(420, mainContainerRef.current.clientHeight),
       })
+      setLayoutNonce((n) => n + 1)
     })
     ro.observe(el)
 
     return () => {
+      chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRangeChange)
       ro.disconnect()
       chart.remove()
       chartRef.current = null
@@ -202,7 +252,7 @@ export function ForexChartWorkspace({
     }
   }, [])
 
-  // Update candle data + overlay indicators whenever candles or indicators change
+  // Hydrate full candle history + real Phase 6.5 overlay indicators
   React.useEffect(() => {
     const chart = chartRef.current
     const candleSeries = candleSeriesRef.current
@@ -216,16 +266,16 @@ export function ForexChartWorkspace({
       },
     })
 
-    const barData = candles.bars.map((b) => ({
-      time: toUtcSec(b.start_time_us),
-      open: b.open,
-      high: b.high,
-      low: b.low,
-      close: b.close,
-    }))
-    candleSeries.setData(barData)
+    candleSeries.setData(
+      candles.bars.map((b) => ({
+        time: toUtcSec(b.start_time_us),
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+      })),
+    )
 
-    // Clear prior overlay line series
     for (const s of overlaySeriesRef.current) {
       try {
         chart.removeSeries(s)
@@ -235,7 +285,6 @@ export function ForexChartWorkspace({
     }
     overlaySeriesRef.current = []
 
-    // Render all visible overlay indicators from real Phase 6.5 snapshots
     const visibleOverlays = activeIndicators.filter((i) => i.pane === "overlay" && i.visible)
     for (const ind of visibleOverlays) {
       const entry = getCatalogEntry(ind.key)
@@ -261,68 +310,32 @@ export function ForexChartWorkspace({
         overlaySeriesRef.current.push(series)
       }
     }
+
+    setLayoutNonce((n) => n + 1)
   }, [candles, activeIndicators, precision])
 
-  // Determine the active TP/SL prices displayed & draggable on chart
-  const activeTarget = React.useMemo(() => {
-    if (activeDragPosition) {
-      return {
-        mode: "position" as const,
-        positionId: activeDragPosition.position_id,
-        side: activeDragPosition.side,
-        lotSize: activeDragPosition.lot_size,
-        pipValueUsd: activeDragPosition.pip_value_usd,
-        entryPrice: activeDragPosition.open_price,
-        tpPrice:
-          dragState?.target === "position" && dragState.kind === "tp"
-            ? dragState.price
-            : activeDragPosition.tp_price,
-        slPrice:
-          dragState?.target === "position" && dragState.kind === "sl"
-            ? dragState.price
-            : activeDragPosition.sl_price,
-      }
-    }
-    if (draftOverlay.active) {
-      return {
-        mode: "draft" as const,
-        positionId: undefined,
-        side: draftOverlay.side,
-        lotSize: draftOverlay.lotSize,
-        pipValueUsd: draftOverlay.pipValueUsd,
-        entryPrice: draftOverlay.entryPrice,
-        tpPrice:
-          dragState?.target === "draft" && dragState.kind === "tp"
-            ? dragState.price
-            : draftOverlay.tpPrice,
-        slPrice:
-          dragState?.target === "draft" && dragState.kind === "sl"
-            ? dragState.price
-            : draftOverlay.slPrice,
-      }
-    }
-    return null
-  }, [activeDragPosition, draftOverlay, dragState])
-
-  // Sync horizontal Entry / TP / SL Price Lines & compute overlay drag-handle Y coords
-  const syncOverlayCoords = React.useCallback(() => {
+  // REAL-TIME 60FPS LIVE CANDLE ANIMATION from SSE `candle.update` (zero reload flicker!)
+  React.useEffect(() => {
     const series = candleSeriesRef.current
-    if (!series || !activeTarget) {
-      setHandleY({ tp: null, sl: null })
-      return
+    if (!series || !liveBarTick || liveBarTick.symbol !== instrument?.symbol) return
+    try {
+      series.update({
+        time: toUtcSec(liveBarTick.start_time_us),
+        open: liveBarTick.open,
+        high: liveBarTick.high,
+        low: liveBarTick.low,
+        close: liveBarTick.close,
+      })
+      setLayoutNonce((n) => n + 1)
+    } catch {
+      // ignore out-of-order tick during symbol switch
     }
-    const tpCoord = activeTarget.tpPrice !== null ? series.priceToCoordinate(activeTarget.tpPrice) : null
-    const slCoord = activeTarget.slPrice !== null ? series.priceToCoordinate(activeTarget.slPrice) : null
-    setHandleY({
-      tp: typeof tpCoord === "number" && Number.isFinite(tpCoord) ? tpCoord : null,
-      sl: typeof slCoord === "number" && Number.isFinite(slCoord) ? slCoord : null,
-    })
-  }, [activeTarget])
+  }, [liveBarTick, instrument?.symbol])
 
+  // Sync live Bid / Ask + open position Entry/TP/SL right-axis price lines
   React.useEffect(() => {
     const series = candleSeriesRef.current
     if (!series) return
-
     for (const pl of priceLinesRef.current) {
       try {
         series.removePriceLine(pl)
@@ -332,141 +345,106 @@ export function ForexChartWorkspace({
     }
     priceLinesRef.current = []
 
-    if (activeTarget) {
+    if (quote) {
       priceLinesRef.current.push(
         series.createPriceLine({
-          price: activeTarget.entryPrice,
-          color: "#38bdf8",
+          price: quote.ask,
+          color: "rgba(14,203,129,0.55)",
           lineWidth: 1,
-          lineStyle: LineStyle.Dashed,
+          lineStyle: LineStyle.Dotted,
           axisLabelVisible: true,
-          title: `${activeTarget.mode === "position" ? "OPEN" : "ENTRY"} ${activeTarget.side} ${activeTarget.lotSize.toFixed(2)}`,
+          title: "ASK",
         }),
       )
-
-      if (activeTarget.tpPrice !== null) {
-        priceLinesRef.current.push(
-          series.createPriceLine({
-            price: activeTarget.tpPrice,
-            color: "#0ecb81",
-            lineWidth: 2,
-            lineStyle: LineStyle.Solid,
-            axisLabelVisible: true,
-            title: "TP",
-          }),
-        )
-      }
-      if (activeTarget.slPrice !== null) {
-        priceLinesRef.current.push(
-          series.createPriceLine({
-            price: activeTarget.slPrice,
-            color: "#f6465d",
-            lineWidth: 2,
-            lineStyle: LineStyle.Solid,
-            axisLabelVisible: true,
-            title: "SL",
-          }),
-        )
-      }
     }
+  }, [quote?.ask])
 
-    syncOverlayCoords()
-  }, [activeTarget, syncOverlayCoords, candles])
-
-  // Keep drag handles synced when user scrolls/zooms chart
-  React.useEffect(() => {
-    const chart = chartRef.current
-    if (!chart) return
-    const onRange = () => syncOverlayCoords()
-    chart.timeScale().subscribeVisibleLogicalRangeChange(onRange)
-    return () => {
-      chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange)
+  const spawnQuickBox = (side: ForexSide) => {
+    if (!instrument || !quote || !candles || candles.bars.length === 0) return
+    const lastBar = candles.bars[candles.bars.length - 1]
+    const intervalSec = Math.max(60, Math.floor((lastBar.timestamp_us - lastBar.start_time_us) / 1_000_000))
+    const entry = side === "BUY" ? quote.ask : quote.bid
+    const slDist = 20 * pipSize
+    const tpDist = 45 * pipSize
+    const newBox: RiskRewardBox = {
+      id: `rr-${Date.now()}`,
+      side,
+      startTime: toUtcSec(lastBar.start_time_us),
+      endTime: (toUtcSec(lastBar.start_time_us) + intervalSec * 14) as UTCTimestamp,
+      entryPrice: Number(entry.toFixed(precision)),
+      targetPrice: Number((side === "BUY" ? entry + tpDist : entry - tpDist).toFixed(precision)),
+      stopPrice: Number((side === "BUY" ? entry - slDist : entry + slDist).toFixed(precision)),
+      lotSize: Math.max(instrument.min_lot, Number(oneClickLot) || 0.1),
+      pipValueUsd: 1.0,
     }
-  }, [syncOverlayCoords])
+    setCustomBoxes((prev) => [...prev, newBox])
+    setActiveTool("cursor")
+  }
 
-  // Pointer drag handlers for interactive TP/SL line dragging directly on the chart!
-  React.useEffect(() => {
-    if (!dragState) return
-    const handleMove = (ev: PointerEvent) => {
-      const container = mainContainerRef.current
-      const series = candleSeriesRef.current
-      if (!container || !series) return
-      const rect = container.getBoundingClientRect()
-      const y = Math.max(8, Math.min(rect.height - 8, ev.clientY - rect.top))
-      const price = series.coordinateToPrice(y)
-      if (typeof price === "number" && Number.isFinite(price) && price > 0) {
-        const rounded = Number(price.toFixed(precision))
-        setDragState((prev) => (prev ? { ...prev, price: rounded } : null))
-        if (dragState.target === "draft") {
-          onDragDraftTpSl(dragState.kind, rounded)
+  const handleUpdateRrBox = React.useCallback(
+    (updated: RiskRewardBox, commit: boolean) => {
+      if (updated.positionId) {
+        if (commit) {
+          void onDragPositionTpSl(updated.positionId, updated.targetPrice, updated.stopPrice)
         }
+        return
       }
-    }
-
-    const handleUp = () => {
-      const finished = dragState
-      setDragState(null)
-      if (finished.target === "position" && finished.positionId && activeDragPosition) {
-        const nextTp = finished.kind === "tp" ? finished.price : activeDragPosition.tp_price
-        const nextSl = finished.kind === "sl" ? finished.price : activeDragPosition.sl_price
-        void onDragPositionTpSl(finished.positionId, nextTp, nextSl)
-      }
-    }
-
-    window.addEventListener("pointermove", handleMove)
-    window.addEventListener("pointerup", handleUp)
-    return () => {
-      window.removeEventListener("pointermove", handleMove)
-      window.removeEventListener("pointerup", handleUp)
-    }
-  }, [dragState, precision, onDragDraftTpSl, onDragPositionTpSl, activeDragPosition])
+      setCustomBoxes((prev) => {
+        const exists = prev.some((b) => b.id === updated.id)
+        return exists ? prev.map((b) => (b.id === updated.id ? updated : b)) : [...prev, updated]
+      })
+    },
+    [onDragPositionTpSl],
+  )
 
   const visibleSubpanes = activeIndicators.filter((i) => i.pane === "subpane" && i.visible)
+  const bidParts = quote ? splitPipette(quote.bid, precision) : null
+  const askParts = quote ? splitPipette(quote.ask, precision) : null
 
-  const formatDeltaLabel = (kind: "tp" | "sl", price: number) => {
-    if (!activeTarget) return ""
-    const rawPips =
-      activeTarget.side === "BUY"
-        ? (price - activeTarget.entryPrice) / pipSize
-        : (activeTarget.entryPrice - price) / pipSize
-    const usd = rawPips * activeTarget.pipValueUsd
-    const sign = rawPips >= 0 ? "+" : ""
-    const usdSign = usd >= 0 ? "+" : "-"
-    return `${kind.toUpperCase()} ${sign}${rawPips.toFixed(1)}p (${usdSign}$${Math.abs(usd).toFixed(2)})`
-  }
+  const DRAWING_TOOLS: Array<{ id: DrawingTool; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+    { id: "cursor", label: "Crosshair / Pilih", icon: Crosshair },
+    { id: "trendline", label: "Trendline (2 klik)", icon: TrendingUp },
+    { id: "hline", label: "Horizontal S/R (1 klik)", icon: Minus },
+    { id: "arrow", label: "Arrow / Forecast (2 klik)", icon: ArrowUpRight },
+    { id: "rect", label: "Supply/Demand Zone (2 klik)", icon: Square },
+    { id: "fib", label: "Fibonacci Retracement (2 klik)", icon: GitBranch },
+    { id: "long_box", label: "Long Position TP/SL Box", icon: TrendingUp },
+    { id: "short_box", label: "Short Position TP/SL Box", icon: TrendingDown },
+  ]
 
   return (
     <section
-      aria-label="Forex Chart Workspace"
-      className="flex flex-col border-b border-bn-line bg-bn-bg"
+      aria-label="Full-Bleed Real-Time Forex Chart"
+      className="flex h-full min-h-0 flex-1 flex-col bg-[#131722]"
     >
-      {/* Chart Top Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-bn-line px-3 py-1.5 select-none">
-        <div className="flex flex-wrap items-center gap-3">
-          {/* Active Pair + Bid/Ask/Spread */}
-          <div className="flex items-center gap-2">
-            <span className="text-[14px] font-bold text-bn-text">
-              {instrument?.display_name ?? "EUR/USD"}
-            </span>
-            {quote && (
-              <span className="tnum rounded bg-bn-card px-1.5 py-0.5 text-[10.5px] text-bn-sub">
-                Spread <strong className="text-bn-yellow">{quote.spread_pips.toFixed(1)}p</strong>
-              </span>
-            )}
-          </div>
+      {/* Slim TradingView Top Chart Toolbar (40px) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-bn-line bg-bn-bg px-2.5 py-1.5 select-none">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Symbol Selector Button -> Opens TradingView Symbol Search Modal (Image 5) */}
+          <button
+            type="button"
+            onClick={onOpenSymbolModal}
+            className="inline-flex h-7 items-center gap-1.5 rounded bg-bn-card px-2.5 text-[13px] font-bold text-bn-text transition-colors hover:bg-bn-card2"
+            title="Cari / ganti pair trading (TradingView Symbol Search)"
+          >
+            <span>{instrument?.display_name ?? "EUR/USD"}</span>
+            <ChevronDown className="h-3.5 w-3.5 text-bn-sub" />
+          </button>
+
+          <span className="h-4 w-[1px] bg-bn-line" />
 
           {/* Timeframes */}
-          <div className="flex items-center gap-0.5 rounded bg-bn-card p-0.5 text-[11px]">
+          <div className="flex items-center gap-0.5 text-[11px]">
             {TIMEFRAMES.map((tf) => (
               <button
                 key={tf}
                 type="button"
                 onClick={() => onSelectTimeframe(tf)}
                 className={cn(
-                  "rounded px-2 py-0.5 font-semibold transition-colors",
+                  "rounded px-2 py-1 font-semibold transition-colors",
                   timeframe === tf
                     ? "bg-bn-card2 text-bn-yellow"
-                    : "text-bn-sub hover:text-bn-text",
+                    : "text-bn-sub hover:bg-bn-card hover:text-bn-text",
                 )}
               >
                 {tf}
@@ -474,205 +452,309 @@ export function ForexChartWorkspace({
             ))}
           </div>
 
-          {/* Indicators Modal Trigger */}
+          <span className="h-4 w-[1px] bg-bn-line" />
+
+          {/* Indicators (fx) Button */}
           <button
             type="button"
             onClick={onOpenIndicatorsModal}
-            className="inline-flex h-7 items-center gap-1.5 rounded border border-bn-line bg-bn-card px-2.5 text-[11.5px] font-semibold text-bn-text transition-colors hover:border-bn-yellow/60 hover:text-bn-yellow"
+            className="inline-flex h-7 items-center gap-1.5 rounded px-2.5 text-[11.5px] font-semibold text-bn-text transition-colors hover:bg-bn-card hover:text-bn-yellow"
           >
             <SlidersHorizontal className="h-3.5 w-3.5 text-bn-yellow" />
             <span>Indicators</span>
-            <span className="tnum rounded bg-bn-card2 px-1.5 py-[1px] text-[10px] text-bn-yellow">
+            <span className="tnum rounded bg-bn-card2 px-1.5 text-[10px] text-bn-yellow">
               {activeIndicators.filter((i) => i.visible).length}
             </span>
           </button>
-        </div>
 
-        {/* One-Click Forex Trading Strip (SELL Bid | Lot | BUY Ask) */}
-        {quote && instrument && (
+          {/* 1-Click TradingView Long / Short Risk-Reward Box Buttons */}
           <div className="hidden items-center gap-1 sm:flex">
             <button
               type="button"
-              onClick={() => void onOneClickOrder("SELL", Math.max(instrument.min_lot, Number(oneClickLot) || 0.1))}
-              className="flex h-7 items-center gap-1.5 rounded-l bg-bn-red px-2.5 text-[11px] font-bold text-white transition-opacity hover:opacity-90"
-              title="One-Click Paper Market SELL di harga BID"
+              onClick={() => spawnQuickBox("BUY")}
+              className="inline-flex h-7 items-center gap-1 rounded border border-[#089981]/50 bg-[#089981]/15 px-2 text-[11px] font-semibold text-[#22ab94] hover:bg-[#089981]/25"
+              title="Pasang kotak Long Position (Target Hijau / Stop Merah) langsung di chart"
             >
-              <span>SELL</span>
-              <span className="tnum font-mono">{quote.bid.toFixed(precision)}</span>
+              <TrendingUp className="h-3 w-3" />
+              <span>Long Box</span>
             </button>
-            <input
-              type="text"
-              inputMode="decimal"
-              value={oneClickLot}
-              onChange={(e) => setOneClickLot(e.target.value)}
-              aria-label="One-Click Lot Size"
-              className="tnum h-7 w-12 bg-bn-card2 text-center text-[11px] font-semibold text-bn-text focus:outline-none focus:ring-1 focus:ring-bn-yellow"
-            />
             <button
               type="button"
-              onClick={() => void onOneClickOrder("BUY", Math.max(instrument.min_lot, Number(oneClickLot) || 0.1))}
-              className="flex h-7 items-center gap-1.5 rounded-r bg-bn-green px-2.5 text-[11px] font-bold text-white transition-opacity hover:opacity-90"
-              title="One-Click Paper Market BUY di harga ASK"
+              onClick={() => spawnQuickBox("SELL")}
+              className="inline-flex h-7 items-center gap-1 rounded border border-[#f23645]/50 bg-[#f23645]/15 px-2 text-[11px] font-semibold text-[#f87171] hover:bg-[#f23645]/25"
+              title="Pasang kotak Short Position (Stop Merah / Target Hijau) langsung di chart"
             >
-              <span>BUY</span>
-              <span className="tnum font-mono">{quote.ask.toFixed(precision)}</span>
+              <TrendingDown className="h-3 w-3" />
+              <span>Short Box</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Right: Real-Time Tick Stream Controls (Live Breathing Candles!) */}
+        <div className="flex items-center gap-1.5 text-[11px]">
+          <button
+            type="button"
+            onClick={() => void onSetStreamPlayback({ paused: !streamPaused })}
+            className={cn(
+              "inline-flex h-7 items-center gap-1.5 rounded border px-2.5 font-semibold transition-colors",
+              streamPaused
+                ? "border-bn-yellow/50 bg-bn-yellow/10 text-bn-yellow"
+                : "border-bn-green/40 bg-bn-green/10 text-bn-green",
+            )}
+            title={streamPaused ? "Lanjutkan aliran candle real-time" : "Jeda aliran candle real-time"}
+          >
+            {streamPaused ? (
+              <Play className="h-3 w-3" />
+            ) : (
+              <span className="h-2 w-2 animate-pulse rounded-full bg-bn-green" />
+            )}
+            <span>{streamPaused ? "PAUSED" : "LIVE STREAM"}</span>
+            {!streamPaused && <Pause className="h-3 w-3 opacity-70" />}
+          </button>
+
+          {/* Stream Speed Selector */}
+          <div className="hidden items-center rounded bg-bn-card p-0.5 text-[10px] sm:flex">
+            {([1, 3, 10] as const).map((spd) => (
+              <button
+                key={spd}
+                type="button"
+                onClick={() => void onSetStreamPlayback({ speed: spd })}
+                className={cn(
+                  "rounded px-1.5 py-0.5 font-bold",
+                  streamSpeed === spd ? "bg-bn-card2 text-bn-yellow" : "text-bn-sub hover:text-bn-text",
+                )}
+              >
+                {spd}x
+              </button>
+            ))}
+          </div>
+
+          {isOfflineReplay && (
+            <button
+              type="button"
+              onClick={() => void onStepReplay(1)}
+              className="inline-flex h-7 items-center gap-1 rounded bg-bn-card px-2 font-medium text-bn-text hover:bg-bn-card2"
+              title="Lompat maju 1 bar penuh"
+            >
+              <StepForward className="h-3 w-3 text-bn-yellow" />
+              <span className="hidden sm:inline">+1 Bar</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Main Drawing Rail + Spacious Candlestick Canvas */}
+      <div className="relative flex min-h-0 flex-1">
+        {/* Left Slim TradingView Drawing Toolbar (42px, collapsible) */}
+        {showDrawingRail && (
+          <div className="flex w-[42px] shrink-0 flex-col items-center gap-1 border-r border-bn-line bg-bn-bg py-2 select-none">
+            {DRAWING_TOOLS.map((t) => {
+              const Icon = t.icon
+              const active = activeTool === t.id
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setActiveTool(t.id)}
+                  title={t.label}
+                  className={cn(
+                    "grid h-8 w-8 place-items-center rounded transition-colors",
+                    active
+                      ? "bg-bn-yellow text-[#131722]"
+                      : t.id === "long_box"
+                        ? "text-[#22ab94] hover:bg-bn-card"
+                        : t.id === "short_box"
+                          ? "text-[#f23645] hover:bg-bn-card"
+                          : "text-bn-sub hover:bg-bn-card hover:text-bn-text",
+                  )}
+                >
+                  <Icon className="h-4 w-4" />
+                </button>
+              )
+            })}
+
+            <div className="my-1 h-[1px] w-5 bg-bn-line" />
+
+            <button
+              type="button"
+              onClick={() => setDrawings((prev) => prev.slice(0, -1))}
+              title="Undo gambar terakhir"
+              className="grid h-8 w-8 place-items-center rounded text-bn-sub hover:bg-bn-card hover:text-bn-text"
+            >
+              <Undo2 className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDrawings([])
+                setCustomBoxes([])
+              }}
+              title="Bersihkan semua gambar & kotak"
+              className="grid h-8 w-8 place-items-center rounded text-bn-sub hover:bg-bn-red/20 hover:text-bn-red"
+            >
+              <Trash2 className="h-4 w-4" />
             </button>
           </div>
         )}
-      </div>
 
-      {/* Active Indicator Legend Strip (with inline Hide/Remove controls) */}
-      {activeIndicators.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5 border-b border-bn-line/70 bg-[#14161b] px-3 py-1 text-[10.5px]">
-          {activeIndicators.map((ind) => (
-            <span
-              key={ind.id}
-              className={cn(
-                "inline-flex items-center gap-1 rounded bg-bn-card px-1.5 py-0.5",
-                !ind.visible && "opacity-50",
-              )}
-            >
-              <span
-                className="h-2 w-2 rounded-full"
-                style={{ backgroundColor: ind.color }}
-              />
-              <span className="font-medium text-bn-text">{ind.label}</span>
+        {/* Center Full-Bleed Chart Column */}
+        <div className="relative flex min-w-0 flex-1 flex-col">
+          {/* Active Candlestick Canvas + Floating One-Click + Drawings + TP/SL Boxes */}
+          <div className="relative min-h-[430px] flex-1 bg-[#131722]">
+            <div ref={mainContainerRef} className="h-full w-full" />
+
+            {/* Interactive Drawing & Long/Short TP-SL Risk-Reward Overlay */}
+            <ChartDrawingOverlay
+              chart={chartRef.current}
+              candleSeries={candleSeriesRef.current}
+              containerRef={mainContainerRef}
+              activeTool={activeTool}
+              onToolComplete={() => setActiveTool("cursor")}
+              drawings={drawings}
+              onAddDrawing={(d) => setDrawings((prev) => [...prev, d])}
+              onDeleteDrawing={(id) => setDrawings((prev) => prev.filter((d) => d.id !== id))}
+              rrBoxes={allRrBoxes}
+              onChangeRrBox={handleUpdateRrBox}
+              onDeleteRrBox={(id) => setCustomBoxes((prev) => prev.filter((b) => b.id !== id))}
+              onExecuteRrBox={async (box) => {
+                await onExecuteChartBox(box)
+                setCustomBoxes((prev) => prev.filter((b) => b.id !== box.id))
+              }}
+              openPositions={openPositions}
+              instrument={instrument}
+              quote={quote}
+              layoutNonce={layoutNonce}
+            />
+
+            {/* Floating Top-Left TradingView/MT5 One-Click SELL | Lot | BUY Widget (Image 2 & 6) */}
+            {quote && instrument && bidParts && askParts && (
+              <div className="pointer-events-auto absolute top-2.5 left-3 z-20 flex flex-col gap-1.5 select-none">
+                <div className="flex items-stretch overflow-hidden rounded border border-bn-line/90 bg-bn-bg/92 shadow-lg backdrop-blur-xs">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void onOneClickOrder("SELL", Math.max(instrument.min_lot, Number(oneClickLot) || 0.1))
+                    }
+                    className="flex flex-col items-start bg-[#f23645]/90 px-2.5 py-1 text-white transition-opacity hover:opacity-95"
+                    title="One-Click Paper Market SELL (Bid)"
+                  >
+                    <span className="text-[9px] font-bold tracking-wider uppercase opacity-90">SELL</span>
+                    <span className="tnum font-mono text-[12px] leading-none font-bold">
+                      {bidParts.main}
+                      <span className="text-[14px]">{bidParts.pip}</span>
+                      <sup className="text-[9px]">{bidParts.sub}</sup>
+                    </span>
+                  </button>
+
+                  <div className="flex flex-col items-center justify-center bg-[#14161b] px-1.5">
+                    <span className="tnum text-[9px] text-bn-sub">{quote.spread_pips.toFixed(1)}p</span>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={oneClickLot}
+                      onChange={(e) => setOneClickLot(e.target.value)}
+                      aria-label="Quick lot"
+                      className="tnum w-11 bg-transparent text-center font-mono text-[11px] font-bold text-bn-yellow focus:outline-none"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void onOneClickOrder("BUY", Math.max(instrument.min_lot, Number(oneClickLot) || 0.1))
+                    }
+                    className="flex flex-col items-end bg-[#2962ff]/95 px-2.5 py-1 text-white transition-opacity hover:opacity-95"
+                    title="One-Click Paper Market BUY (Ask)"
+                  >
+                    <span className="text-[9px] font-bold tracking-wider uppercase opacity-90">BUY</span>
+                    <span className="tnum font-mono text-[12px] leading-none font-bold">
+                      {askParts.main}
+                      <span className="text-[14px]">{askParts.pip}</span>
+                      <sup className="text-[9px]">{askParts.sub}</sup>
+                    </span>
+                  </button>
+                </div>
+
+                {/* Compact Active Indicator Chips (hover to hide/remove) */}
+                {activeIndicators.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                    {activeIndicators.map((ind) => (
+                      <span
+                        key={ind.id}
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded bg-bn-bg/80 px-1.5 py-0.5 backdrop-blur-xs",
+                          !ind.visible && "opacity-45",
+                        )}
+                      >
+                        <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: ind.color }} />
+                        <span className="text-bn-text/90">{ind.label}</span>
+                        <button
+                          type="button"
+                          onClick={() => onToggleIndicatorVisibility(ind.id)}
+                          className="text-bn-sub hover:text-bn-text"
+                        >
+                          {ind.visible ? <Eye className="h-2.5 w-2.5" /> : <EyeOff className="h-2.5 w-2.5" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRemoveIndicator(ind.id)}
+                          className="text-bn-sub hover:text-bn-red"
+                        >
+                          <X className="h-2.5 w-2.5" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Active Drawing Hint Pill */}
+            {activeTool !== "cursor" && (
+              <div className="pointer-events-none absolute top-2.5 left-1/2 z-20 -translate-x-1/2 rounded-full border border-bn-yellow/60 bg-bn-bg/90 px-3 py-1 text-[11px] font-semibold text-bn-yellow shadow-lg">
+                Mode Gambar: {DRAWING_TOOLS.find((t) => t.id === activeTool)?.label} — Klik di chart (Esc batal)
+              </div>
+            )}
+
+            {/* MT5-Style Floating Bottom Quick Action Bar (Image 2!) */}
+            <div className="pointer-events-auto absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-bn-line bg-[#14161b]/95 px-2.5 py-1.5 text-[11px] shadow-2xl backdrop-blur-xs select-none">
               <button
                 type="button"
-                onClick={() => onToggleIndicatorVisibility(ind.id)}
-                className="text-bn-sub hover:text-bn-text"
-                title={ind.visible ? "Sembunyikan" : "Tampilkan"}
+                onClick={() => setShowDrawingRail((v) => !v)}
+                className="rounded-full bg-bn-card px-2.5 py-1 text-bn-sub hover:text-bn-text"
+                title="Tampilkan / sembunyikan toolbar gambar kiri"
               >
-                {ind.visible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                {showDrawingRail ? "Hide Tools" : "Draw Tools"}
               </button>
               <button
                 type="button"
-                onClick={() => onRemoveIndicator(ind.id)}
-                className="text-bn-sub hover:text-bn-red"
-                title="Hapus indikator"
+                onClick={() => spawnQuickBox("BUY")}
+                className="rounded-full bg-[#089981]/25 px-2.5 py-1 font-bold text-[#22ab94] hover:bg-[#089981] hover:text-white"
               >
-                <X className="h-3 w-3" />
+                + Long TP/SL
               </button>
-            </span>
+              <button
+                type="button"
+                onClick={() => spawnQuickBox("SELL")}
+                className="rounded-full bg-[#f23645]/25 px-2.5 py-1 font-bold text-[#f87171] hover:bg-[#f23645] hover:text-white"
+              >
+                + Short TP/SL
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenOrderTicket()}
+                className="rounded-full bg-[#2962ff] px-3 py-1 font-bold text-white hover:opacity-90"
+              >
+                Order Ticket →
+              </button>
+            </div>
+          </div>
+
+          {/* Synchronized Oscillator Sub-Panes (RSI, MACD, ATR, etc.) */}
+          {visibleSubpanes.map((ind) => (
+            <IndicatorSubPane key={ind.id} indicator={ind} candles={candles} />
           ))}
         </div>
-      )}
-
-      {/* Main Candlestick Canvas + Interactive Drag-and-Drop TP/SL Handles */}
-      <div className="relative h-[340px] w-full bg-[#14161b] sm:h-[380px]">
-        <div ref={mainContainerRef} className="h-full w-full" />
-
-        {/* Draggable TP Handle */}
-        {activeTarget && activeTarget.tpPrice !== null && handleY.tp !== null && (
-          <button
-            type="button"
-            onPointerDown={(e) => {
-              e.preventDefault()
-              setDragState({
-                target: activeTarget.mode,
-                positionId: activeTarget.positionId,
-                kind: "tp",
-                price: activeTarget.tpPrice!,
-              })
-            }}
-            style={{ top: `${Math.max(12, Math.min(350, handleY.tp))}px` }}
-            className="tnum absolute left-2 z-20 inline-flex -translate-y-1/2 cursor-ns-resize items-center gap-1 rounded border border-bn-green/70 bg-[#0ecb81]/20 px-2 py-0.5 text-[10.5px] font-semibold text-[#7ae5b8] backdrop-blur-xs hover:bg-[#0ecb81]/35"
-            title="Seret atas/bawah untuk menggeser Take Profit langsung di chart"
-          >
-            <GripHorizontal className="h-3 w-3" />
-            <span>{formatDeltaLabel("tp", activeTarget.tpPrice)}</span>
-          </button>
-        )}
-
-        {/* Draggable SL Handle */}
-        {activeTarget && activeTarget.slPrice !== null && handleY.sl !== null && (
-          <button
-            type="button"
-            onPointerDown={(e) => {
-              e.preventDefault()
-              setDragState({
-                target: activeTarget.mode,
-                positionId: activeTarget.positionId,
-                kind: "sl",
-                price: activeTarget.slPrice!,
-              })
-            }}
-            style={{ top: `${Math.max(12, Math.min(350, handleY.sl))}px` }}
-            className="tnum absolute left-2 z-20 inline-flex -translate-y-1/2 cursor-ns-resize items-center gap-1 rounded border border-bn-red/70 bg-[#f6465d]/20 px-2 py-0.5 text-[10.5px] font-semibold text-[#fca5a5] backdrop-blur-xs hover:bg-[#f6465d]/35"
-            title="Seret atas/bawah untuk menggeser Stop Loss langsung di chart"
-          >
-            <GripHorizontal className="h-3 w-3" />
-            <span>{formatDeltaLabel("sl", activeTarget.slPrice)}</span>
-          </button>
-        )}
-
-        {/* Feed Source Pill */}
-        <div className="pointer-events-none absolute top-2 right-16 z-10 rounded bg-bn-bg/80 px-2 py-0.5 text-[10px] text-bn-sub">
-          {candles?.source === "LIVE_PUBLIC" ? "● Live Public Read-Only" : "● Offline Deterministic Replay"}
-        </div>
-      </div>
-
-      {/* Synchronized Oscillator Sub-Panes (RSI, MACD, ATR, ADX, etc.) */}
-      {visibleSubpanes.map((ind) => (
-        <IndicatorSubPane key={ind.id} indicator={ind} candles={candles} />
-      ))}
-
-      {/* Bar Replay Control Strip (for Offline Deterministic Practice) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-bn-line bg-[#14161b] px-3 py-1.5 text-[11px] select-none">
-        <div className="flex items-center gap-1.5">
-          <span className="font-semibold text-bn-sub">Bar Replay:</span>
-          <button
-            type="button"
-            onClick={() => setAutoPlay((v) => !v)}
-            disabled={!isOfflineReplay}
-            className={cn(
-              "inline-flex items-center gap-1 rounded px-2 py-1 font-semibold transition-colors disabled:opacity-40",
-              autoPlay
-                ? "bg-bn-yellow text-[#181a20]"
-                : "bg-bn-card text-bn-text hover:bg-bn-card2",
-            )}
-          >
-            {autoPlay ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-            <span>{autoPlay ? "Pause" : "Auto-Play"}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => void onStepReplay(1)}
-            disabled={!isOfflineReplay}
-            className="inline-flex items-center gap-1 rounded bg-bn-card px-2 py-1 font-medium text-bn-text hover:bg-bn-card2 disabled:opacity-40"
-            title="Majukan 1 candle & evaluasi Pending Order / TP / SL / Swap"
-          >
-            <StepForward className="h-3 w-3 text-bn-yellow" />
-            <span>+1 Bar</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => void onStepReplay(5)}
-            disabled={!isOfflineReplay}
-            className="inline-flex items-center gap-1 rounded bg-bn-card px-2 py-1 font-medium text-bn-text hover:bg-bn-card2 disabled:opacity-40"
-          >
-            <FastForward className="h-3 w-3 text-bn-yellow" />
-            <span>+5 Bars</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setAutoPlay(false)
-              void onResetReplay()
-            }}
-            disabled={!isOfflineReplay}
-            className="inline-flex items-center gap-1 rounded bg-bn-card px-2 py-1 text-bn-sub hover:bg-bn-card2 hover:text-bn-text disabled:opacity-40"
-          >
-            <RotateCcw className="h-3 w-3" />
-            <span>Reset</span>
-          </button>
-        </div>
-
-        <span className="text-[10.5px] text-bn-sub">
-          {isOfflineReplay
-            ? "Geser handle hijau/merah di kiri chart untuk mengubah TP/SL"
-            : "Mode LIVE PUBLIC aktif — alihkan ke OFFLINE REPLAY di header untuk memakai Bar Replay"}
-        </span>
       </div>
     </section>
   )
@@ -690,21 +772,20 @@ function IndicatorSubPane({
   React.useEffect(() => {
     const el = containerRef.current
     if (!el || !candles || candles.bars.length === 0) return
-
     const entry = getCatalogEntry(indicator.key)
     if (!entry) return
 
     const chart = createChart(el, {
       width: el.clientWidth,
-      height: 112,
+      height: 98,
       layout: {
-        background: { type: ColorType.Solid, color: "#14161b" },
+        background: { type: ColorType.Solid, color: "#131722" },
         textColor: "#848e9c",
         fontSize: 10,
       },
       grid: {
-        vertLines: { color: "#1e2329" },
-        horzLines: { color: "#1e2329" },
+        vertLines: { color: "rgba(43,49,57,0.45)" },
+        horzLines: { color: "rgba(43,49,57,0.45)" },
       },
       rightPriceScale: { borderColor: "#2b3139" },
       timeScale: { borderColor: "#2b3139", visible: false },
@@ -724,7 +805,7 @@ function IndicatorSubPane({
             pts.push({
               time: toUtcSec(candles.bars[i].start_time_us),
               value: v,
-              color: v >= 0 ? "rgba(14,203,129,0.55)" : "rgba(246,70,93,0.55)",
+              color: v >= 0 ? "rgba(8,153,129,0.55)" : "rgba(242,54,69,0.55)",
             })
           }
         }
@@ -747,14 +828,14 @@ function IndicatorSubPane({
         if (indicator.key === "rsi") {
           line.createPriceLine({
             price: indicator.params.overbought ?? 70,
-            color: "rgba(246,70,93,0.45)",
+            color: "rgba(242,54,69,0.45)",
             lineWidth: 1,
             lineStyle: LineStyle.Dotted,
             axisLabelVisible: false,
           })
           line.createPriceLine({
             price: indicator.params.oversold ?? 30,
-            color: "rgba(14,203,129,0.45)",
+            color: "rgba(8,153,129,0.45)",
             lineWidth: 1,
             lineStyle: LineStyle.Dotted,
             axisLabelVisible: false,
@@ -766,12 +847,9 @@ function IndicatorSubPane({
     chart.timeScale().fitContent()
 
     const ro = new ResizeObserver(() => {
-      if (containerRef.current) {
-        chart.applyOptions({ width: containerRef.current.clientWidth })
-      }
+      if (containerRef.current) chart.applyOptions({ width: containerRef.current.clientWidth })
     })
     ro.observe(el)
-
     return () => {
       ro.disconnect()
       chart.remove()
@@ -779,12 +857,12 @@ function IndicatorSubPane({
   }, [indicator, candles])
 
   return (
-    <div className="relative border-t border-bn-line bg-[#14161b]">
+    <div className="relative border-t border-bn-line bg-[#131722]">
       <div className="pointer-events-none absolute top-1 left-3 z-10 flex items-center gap-1.5 text-[10px] font-semibold text-bn-sub">
         <span className="h-2 w-2 rounded-full" style={{ backgroundColor: indicator.color }} />
         <span>{indicator.label}</span>
       </div>
-      <div ref={containerRef} className="h-[112px] w-full" />
+      <div ref={containerRef} className="h-[98px] w-full" />
     </div>
   )
 }

@@ -41,10 +41,11 @@ const BASE_ANCHOR_PRICES: Readonly<Record<string, number>> = {
 const BINANCE_PUBLIC_SYMBOLS: Readonly<Record<string, string>> = {
   BTCUSDT: 'BTCUSDT',
   EURUSD: 'EURUSDT',
-  GBPUSD: 'GBPUSDT',
-  AUDUSD: 'AUDUSDT',
   XAUUSD: 'PAXGUSDT',
 };
+
+const BINANCE_REST_BASE = 'https://data-api.binance.vision';
+const BINANCE_WS_BASE = 'wss://data-stream.binance.vision';
 
 const YAHOO_PUBLIC_SYMBOLS: Readonly<Record<string, string>> = {
   EURUSD: 'EURUSD=X',
@@ -109,6 +110,13 @@ export class MarketDataHub {
   private readonly quotes = new Map<string, FxQuote>();
   /** Live feed cache timestamp per `${symbol}:${tf}` */
   private readonly liveFetchedAtMs = new Map<string, number>();
+  /** Monotonic tick counter per symbol for continuous real-time forming-candle animation */
+  private readonly tickSeq = new Map<string, number>();
+  private readonly ticksInCurrentBar = new Map<string, number>();
+  private readonly wsLastTickMs = new Map<string, number>();
+  private binanceWs: WebSocket | null = null;
+  private wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private onExternalLiveTick: ((symbol: string, prevBid: number, quote: FxQuote) => void) | null = null;
   private lastLiveError: string | null = null;
 
   constructor(options: MarketDataHubOptions) {
@@ -168,6 +176,17 @@ export class MarketDataHub {
 
   getCurrentTimestampUs(symbol = 'EURUSD'): number {
     return this.getQuote(symbol).timestamp_us;
+  }
+
+  /**
+   * Read the latest bar currently cached for `symbol:timeframe` without regenerating or
+   * overwriting live candles with synthetic offline bars.
+   */
+  getLatestBar(symbol: string, timeframe: TimeframeKey): ReplayOhlcBar | null {
+    const clean = symbol.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const existing = this.barStore.get(`${clean}:${timeframe}`);
+    if (!existing || existing.length === 0) return null;
+    return existing[existing.length - 1] ?? null;
   }
 
   /**
@@ -384,9 +403,9 @@ export class MarketDataHub {
     const tasks = [...this.instrumentsBySymbol.values()].map(async (inst) => {
       try {
         const binanceSym = BINANCE_PUBLIC_SYMBOLS[inst.symbol];
-        if (binanceSym && (inst.symbol === 'BTCUSDT' || inst.symbol === 'XAUUSD')) {
+        if (binanceSym) {
           const res = await this.fetchWithTimeout(
-            `https://api.binance.com/api/v3/ticker/bookTicker?symbol=${binanceSym}`,
+            `${BINANCE_REST_BASE}/api/v3/ticker/bookTicker?symbol=${binanceSym}`,
             3500,
           );
           if (res.ok) {
@@ -395,8 +414,9 @@ export class MarketDataHub {
             const ask = Number(data.askPrice);
             if (Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && ask >= bid) {
               const prev = this.quotes.get(inst.symbol);
-              const spreadPrice = roundTo(ask - bid, inst.price_precision);
+              const spreadPrice = roundTo(Math.max(inst.pip_size * 0.2, ask - bid), inst.price_precision);
               const spreadPips = roundTo(spreadPrice / inst.pip_size, 1);
+              const tsUs = Date.now() * 1000;
               this.quotes.set(inst.symbol, {
                 symbol: inst.symbol,
                 bid: roundTo(bid, inst.price_precision),
@@ -407,9 +427,10 @@ export class MarketDataHub {
                 change_pct_24h: prev?.change_pct_24h ?? 0,
                 high_24h: Math.max(prev?.high_24h ?? bid, bid),
                 low_24h: Math.min(prev?.low_24h ?? bid, bid),
-                timestamp_us: Date.now() * 1000,
+                timestamp_us: tsUs,
                 source: 'LIVE_PUBLIC',
               });
+              this.applyTickToOpenBars(inst.symbol, roundTo(bid, inst.price_precision), spreadPrice, tsUs, false);
               return;
             }
           }
@@ -446,6 +467,7 @@ export class MarketDataHub {
               const ask = roundTo(price + spreadPrice, inst.price_precision);
               const prevClose = meta?.chartPreviousClose ?? price;
               const changePct = prevClose > 0 ? ((price - prevClose) / prevClose) * 100 : 0;
+              const tsUs = Date.now() * 1000;
               this.quotes.set(inst.symbol, {
                 symbol: inst.symbol,
                 bid,
@@ -456,9 +478,10 @@ export class MarketDataHub {
                 change_pct_24h: roundTo(changePct, 2),
                 high_24h: roundTo(meta?.regularMarketDayHigh ?? bid, inst.price_precision),
                 low_24h: roundTo(meta?.regularMarketDayLow ?? bid, inst.price_precision),
-                timestamp_us: Date.now() * 1000,
+                timestamp_us: tsUs,
                 source: 'LIVE_PUBLIC',
               });
+              this.applyTickToOpenBars(inst.symbol, bid, spreadPrice, tsUs, false);
             }
           }
         }
@@ -478,10 +501,11 @@ export class MarketDataHub {
     const spreadPrice = roundTo(inst.default_spread_pips * inst.pip_size, inst.price_precision);
     const intervalUs = TIMEFRAME_US[timeframe];
 
-    // 1. Binance Public Klines for Crypto / PAXG
+    // 1. Binance Vision Public Klines for 24/7 active spot pairs (BTCUSDT, XAUUSD/PAXGUSDT, EURUSD/EURUSDT)
+    //    so historical candles align 1:1 with Binance Vision WebSocket live ticks!
     const binanceSym = BINANCE_PUBLIC_SYMBOLS[inst.symbol];
-    if (binanceSym && inst.symbol === 'BTCUSDT') {
-      const url = `https://api.binance.com/api/v3/klines?symbol=${binanceSym}&interval=${timeframe}&limit=${Math.min(limit, 300)}`;
+    if (binanceSym) {
+      const url = `${BINANCE_REST_BASE}/api/v3/klines?symbol=${binanceSym}&interval=${timeframe}&limit=${Math.min(limit, 300)}`;
       const res = await this.fetchWithTimeout(url, 4500);
       if (res.ok) {
         const raw = (await res.json()) as Array<[number, string, string, string, string, string, number]>;
@@ -577,13 +601,287 @@ export class MarketDataHub {
       return await fetch(url, {
         signal: controller.signal,
         headers: {
-          'User-Agent': 'QuantForge-PaperResearch/0.10 (Read-Only Educational Client)',
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) QuantForge-Research/0.10',
           Accept: 'application/json',
         },
       });
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  setExternalLiveTickHandler(
+    handler: ((symbol: string, prevBid: number, quote: FxQuote) => void) | null,
+  ): void {
+    this.onExternalLiveTick = handler;
+  }
+
+  startBinancePublicWebSocket(): void {
+    if (!this.allowLiveNetwork || this.mode !== 'LIVE_PUBLIC') return;
+    if (this.binanceWs || typeof WebSocket === 'undefined') return;
+
+    const streams = [
+      'btcusdt@bookTicker',
+      'paxgusdt@bookTicker',
+      'eurusdt@bookTicker',
+    ].join('/');
+    const url = `${BINANCE_WS_BASE}/stream?streams=${streams}`;
+
+    const reverseMap: Record<string, string> = {
+      BTCUSDT: 'BTCUSDT',
+      PAXGUSDT: 'XAUUSD',
+      EURUSDT: 'EURUSD',
+    };
+
+    try {
+      const ws = new WebSocket(url);
+      this.binanceWs = ws;
+
+      ws.onmessage = (event) => {
+        if (this.mode !== 'LIVE_PUBLIC') return;
+        try {
+          const msg = JSON.parse(String(event.data)) as {
+            data?: { s?: string; b?: string; a?: string };
+          };
+          const rawSym = msg.data?.s;
+          if (!rawSym) return;
+          const mapped = reverseMap[rawSym];
+          if (!mapped) return;
+          const inst = this.instrumentsBySymbol.get(mapped);
+          if (!inst) return;
+
+          const bid = Number(msg.data?.b);
+          const ask = Number(msg.data?.a);
+          if (!Number.isFinite(bid) || !Number.isFinite(ask) || bid <= 0 || ask < bid) return;
+
+          const nowMs = Date.now();
+          const lastMs = this.wsLastTickMs.get(mapped) ?? 0;
+          if (nowMs - lastMs < 450) return; // throttle to ~2 ticks/sec max per symbol
+          this.wsLastTickMs.set(mapped, nowMs);
+
+          const prev = this.quotes.get(mapped);
+          const prevBid = prev?.bid ?? bid;
+          const spreadPrice = roundTo(Math.max(inst.pip_size * 0.2, ask - bid), inst.price_precision);
+          const spreadPips = roundTo(spreadPrice / inst.pip_size, 1);
+          const tsUs = nowMs * 1000;
+
+          const nextQuote: FxQuote = {
+            symbol: mapped,
+            bid: roundTo(bid, inst.price_precision),
+            ask: roundTo(ask, inst.price_precision),
+            mid: roundTo((bid + ask) / 2, inst.price_precision),
+            spread_price: spreadPrice,
+            spread_pips: spreadPips,
+            change_pct_24h: prev?.change_pct_24h ?? 0,
+            high_24h: Math.max(prev?.high_24h ?? bid, bid),
+            low_24h: Math.min(prev?.low_24h ?? bid, bid),
+            timestamp_us: tsUs,
+            source: 'LIVE_PUBLIC',
+          };
+          this.quotes.set(mapped, nextQuote);
+          this.applyTickToOpenBars(mapped, nextQuote.bid, spreadPrice, tsUs, false);
+          this.onExternalLiveTick?.(mapped, prevBid, nextQuote);
+        } catch {
+          // ignore malformed ws frame
+        }
+      };
+
+      ws.onclose = () => {
+        this.binanceWs = null;
+        if (this.allowLiveNetwork && this.mode === 'LIVE_PUBLIC') {
+          this.wsReconnectTimer = setTimeout(() => {
+            this.wsReconnectTimer = null;
+            this.startBinancePublicWebSocket();
+          }, 5000);
+          this.wsReconnectTimer.unref();
+        }
+      };
+
+      ws.onerror = () => {
+        // onclose handles clean reconnect
+      };
+    } catch {
+      this.binanceWs = null;
+    }
+  }
+
+  stopBinancePublicWebSocket(): void {
+    if (this.wsReconnectTimer) {
+      clearTimeout(this.wsReconnectTimer);
+      this.wsReconnectTimer = null;
+    }
+    if (this.binanceWs) {
+      try {
+        this.binanceWs.close();
+      } catch {
+        // ignore
+      }
+      this.binanceWs = null;
+    }
+  }
+
+  /**
+   * Apply a real-time price tick to every active timeframe series for `symbol`,
+   * smoothly animating the live forming candle (wicks + body) and rolling over to a new bar
+   * once its candle period completes.
+   */
+  private applyTickToOpenBars(
+    symbol: string,
+    bid: number,
+    spreadPrice: number,
+    timestampUs: number,
+    forceNewBar: boolean,
+  ): ReplayOhlcBar | null {
+    const inst = this.instrumentsBySymbol.get(symbol);
+    if (!inst) return null;
+
+    let latestBar: ReplayOhlcBar | null = null;
+    for (const [key, bars] of this.barStore.entries()) {
+      if (!key.startsWith(`${symbol}:`) || bars.length === 0) continue;
+      const tf = key.slice(symbol.length + 1) as TimeframeKey;
+      const intervalUs = TIMEFRAME_US[tf] ?? TIMEFRAME_US['1h'];
+      const last = bars[bars.length - 1];
+
+      if (forceNewBar || timestampUs >= last.timestamp_us) {
+        const nextStart = forceNewBar ? last.timestamp_us : Math.floor(timestampUs / intervalUs) * intervalUs;
+        const alignedStart = nextStart <= last.start_time_us ? last.timestamp_us : nextStart;
+        const fresh: ReplayOhlcBar = {
+          symbol,
+          timeframe: tf,
+          start_time_us: alignedStart,
+          timestamp_us: alignedStart + intervalUs,
+          open: last.close,
+          high: Math.max(last.close, bid),
+          low: Math.min(last.close, bid),
+          close: bid,
+          volume: Math.max(10, Math.round(last.volume * 0.08)),
+          spread_price: spreadPrice,
+        };
+        bars.push(fresh);
+        if (bars.length > 600) bars.shift();
+        latestBar = fresh;
+      } else {
+        const updated: ReplayOhlcBar = {
+          ...last,
+          high: Math.max(last.high, bid),
+          low: Math.min(last.low, bid),
+          close: bid,
+          volume: last.volume + 18,
+          spread_price: spreadPrice,
+        };
+        bars[bars.length - 1] = updated;
+        latestBar = updated;
+      }
+    }
+    return latestBar;
+  }
+
+  /**
+   * Continuous deterministic local micro-tick pulse (STRICTLY for OFFLINE_REPLAY / SIM LOCAL mode!):
+   * - In LIVE_PUBLIC mode: returns null so ZERO synthetic/fake ticks are EVER mixed into real live market charts.
+   *   Real LIVE_PUBLIC updates come exclusively from Binance Vision WebSocket + Yahoo Finance public polling.
+   * - In OFFLINE_REPLAY mode: smoothly moves every candle tick-by-tick (forming live wicks &
+   *   rolling over into a brand-new candle every 12 ticks) 100% offline!
+   */
+  emitLiveMicroTick(
+    symbol: string,
+    timeframe: TimeframeKey,
+    speedMultiplier = 1,
+  ): { readonly prevBid: number; readonly quote: FxQuote; readonly bar: ReplayOhlcBar; readonly barClosed: boolean } | null {
+    if (this.mode === 'LIVE_PUBLIC') {
+      return null;
+    }
+
+    const clean = symbol.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const inst = this.instrumentsBySymbol.get(clean);
+    if (!inst) return null;
+
+    const bars = this.ensureOfflineSeries(clean, timeframe);
+    const key = `${clean}:${timeframe}`;
+    const last = bars[bars.length - 1];
+    if (!last) return null;
+
+    const prevQuote = this.getQuote(clean);
+    const prevBid = prevQuote.bid;
+
+    const seq = (this.tickSeq.get(clean) ?? 0) + 1;
+    this.tickSeq.set(clean, seq);
+    const ticksInBar = (this.ticksInCurrentBar.get(key) ?? 0) + Math.max(1, speedMultiplier);
+    const barRolloverThreshold = 12;
+    const shouldRollNewBar = ticksInBar >= barRolloverThreshold;
+    this.ticksInCurrentBar.set(key, shouldRollNewBar ? 0 : ticksInBar);
+
+    const rand = mulberry32(hashSeed(`qf-live-tick:${clean}:${timeframe}:${seq}`));
+    const anchor = BASE_ANCHOR_PRICES[clean] ?? last.close;
+    const tickVol =
+      inst.asset_class === 'CRYPTO_SPOT'
+        ? Math.max(inst.pip_size * 4, prevBid * 0.00038)
+        : inst.asset_class === 'XAUUSD_GOLD'
+          ? Math.max(inst.pip_size * 2.5, prevBid * 0.00028)
+          : inst.asset_class === 'ID_EQUITIES_IDX'
+            ? inst.pip_size
+            : Math.max(inst.pip_size * 0.8, prevBid * 0.00018);
+
+    // Mean-reverting organic micro-movement scaled by speed
+    const pull = (anchor - prevBid) * 0.003;
+    const stepDelta = ((rand() - 0.495) * 2.1 * tickVol + pull) * Math.sqrt(Math.max(1, speedMultiplier));
+    const nextBid = roundTo(Math.max(inst.pip_size * 10, prevBid + stepDelta), inst.price_precision);
+    const spreadPips = roundTo(
+      Math.max(0.4, inst.default_spread_pips * (0.88 + rand() * 0.28)),
+      1,
+    );
+    const spreadPrice = roundTo(spreadPips * inst.pip_size, inst.price_precision);
+    const nextAsk = roundTo(nextBid + spreadPrice, inst.price_precision);
+
+    const intervalUs = TIMEFRAME_US[timeframe];
+    let updatedBar: ReplayOhlcBar;
+    if (shouldRollNewBar) {
+      const nextStart = last.timestamp_us;
+      updatedBar = {
+        symbol: clean,
+        timeframe,
+        start_time_us: nextStart,
+        timestamp_us: nextStart + intervalUs,
+        open: last.close,
+        high: Math.max(last.close, nextBid),
+        low: Math.min(last.close, nextBid),
+        close: nextBid,
+        volume: Math.round(120 + rand() * 420),
+        spread_price: spreadPrice,
+      };
+      bars.push(updatedBar);
+      if (bars.length > 600) bars.shift();
+    } else {
+      updatedBar = {
+        ...last,
+        high: Math.max(last.high, nextBid),
+        low: Math.min(last.low, nextBid),
+        close: nextBid,
+        volume: last.volume + Math.round(15 + rand() * 65),
+        spread_price: spreadPrice,
+      };
+      bars[bars.length - 1] = updatedBar;
+    }
+
+    const lookback = bars[Math.max(0, bars.length - 25)] ?? bars[0];
+    const changePct =
+      lookback.close > 0 ? ((nextBid - lookback.close) / lookback.close) * 100 : 0;
+    const nextQuote: FxQuote = {
+      symbol: clean,
+      bid: nextBid,
+      ask: nextAsk,
+      mid: roundTo((nextBid + nextAsk) / 2, inst.price_precision),
+      spread_price: spreadPrice,
+      spread_pips: spreadPips,
+      change_pct_24h: roundTo(changePct, 2),
+      high_24h: Math.max(prevQuote.high_24h, nextBid),
+      low_24h: Math.min(prevQuote.low_24h, nextBid),
+      timestamp_us: shouldRollNewBar ? updatedBar.timestamp_us : prevQuote.timestamp_us + 1_000_000,
+      source: this.mode,
+    };
+    this.quotes.set(clean, nextQuote);
+
+    return { prevBid, quote: nextQuote, bar: updatedBar, barClosed: shouldRollNewBar };
   }
 
   private refreshOfflineQuoteFromSeries(symbol: string, timeframe: TimeframeKey): void {

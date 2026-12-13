@@ -3,6 +3,7 @@ import { FxTerminalProvider } from "@/context/FxTerminalContext"
 import { AppShell } from "@/components/layout/AppShell"
 import Landing from "@/pages/Landing"
 import TerminalPage from "@/pages/TerminalPage"
+import PositionsPage from "@/pages/PositionsPage"
 import ContextCalendarPage from "@/pages/ContextCalendarPage"
 import StrategyLabPage from "@/pages/StrategyLabPage"
 import JournalAnalyticsPage from "@/pages/JournalAnalyticsPage"
@@ -34,7 +35,8 @@ function AppRoutes() {
   }
 
   let page: React.ReactNode = <TerminalPage />
-  if (path.startsWith("/context")) page = <ContextCalendarPage />
+  if (path.startsWith("/positions")) page = <PositionsPage />
+  else if (path.startsWith("/context")) page = <ContextCalendarPage />
   else if (path.startsWith("/strategy-lab")) page = <StrategyLabPage />
   else if (path.startsWith("/journal")) page = <JournalAnalyticsPage />
   else if (path.startsWith("/settings")) page = <SettingsPage />

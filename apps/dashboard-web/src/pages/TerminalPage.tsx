@@ -1,5 +1,13 @@
 import * as React from "react"
-import { X } from "lucide-react"
+import {
+  Briefcase,
+  ChevronDown,
+  ChevronUp,
+  List,
+  PanelBottom,
+  ReceiptText,
+  X,
+} from "lucide-react"
 import { useFxTerminal } from "@/context/FxTerminalContext"
 import { ForexWatchlistPanel } from "@/components/forex/ForexWatchlistPanel"
 import {
@@ -9,22 +17,37 @@ import {
 import { ForexOrderTicket } from "@/components/forex/ForexOrderTicket"
 import { PositionsBottomDock } from "@/components/forex/PositionsBottomDock"
 import { IndicatorPickerModal } from "@/components/forex/IndicatorPickerModal"
+import { SymbolSearchModal } from "@/components/forex/SymbolSearchModal"
+import { Mt5OrderModal } from "@/components/forex/Mt5OrderModal"
+import type { RiskRewardBox } from "@/components/forex/ChartDrawingOverlay"
 import { fxApi } from "@/lib/fxApiClient"
-import type { ForexSide, StrategyLabReport } from "@/lib/fxTypes"
+import { navigate } from "@/App"
+import type { ForexOrderType, ForexSide, StrategyLabReport } from "@/lib/fxTypes"
 import { cn } from "@/lib/utils"
 
-type MobileTerminalTab = "chart" | "positions" | "markets"
+type RightDrawer = "none" | "watchlist" | "ticket"
 
+/**
+ * Spacious TradingView + MT5 Pro Forex Terminal (/terminal):
+ * - Full-bleed Candlestick Chart by default (Watchlist, Order Ticket, and Bottom Dock are all collapsible!)
+ * - Slim 42px TradingView-style right icon rail to toggle Watchlist, Order Ticket, Bottom Positions Dock, or jump to /positions
+ * - Drawing tools + draggable Long/Short TP-SL Risk-Reward boxes that execute directly into ForexPaperBroker
+ * - Symbol Search Modal (TradingView style) + MT5 Order Modal (clean focused entry)
+ */
 export default function TerminalPage() {
   const {
     session,
     candles,
+    liveBarTick,
     activeSymbol,
     timeframe,
+    streamPaused,
+    streamSpeed,
     activeIndicators,
     presets,
     selectSymbol,
     selectTimeframe,
+    setStreamPlayback,
     setActiveIndicators,
     placeOrder,
     cancelPendingOrder,
@@ -34,17 +57,20 @@ export default function TerminalPage() {
     closePosition,
     closeAllPositions,
     stepReplay,
-    resetReplay,
     saveIndicatorPreset,
     deleteIndicatorPreset,
   } = useFxTerminal()
 
+  // Collapsible sidebars: default NONE so the chart fills ~95% of the viewport cleanly!
+  const [rightDrawer, setRightDrawer] = React.useState<RightDrawer>("none")
+  const [showBottomDock, setShowBottomDock] = React.useState(false)
   const [indicatorsModalOpen, setIndicatorsModalOpen] = React.useState(false)
+  const [symbolModalOpen, setSymbolModalOpen] = React.useState(false)
+  const [orderModalOpen, setOrderModalOpen] = React.useState(false)
+  const [orderModalSide, setOrderModalSide] = React.useState<ForexSide>("BUY")
   const [focusedPositionId, setFocusedPositionId] = React.useState<string | null>(null)
-  const [mobileTab, setMobileTab] = React.useState<MobileTerminalTab>("chart")
-  const [mobileSheetOpen, setMobileSheetOpen] = React.useState(false)
   const [latestSignals, setLatestSignals] = React.useState<StrategyLabReport["latest_signals"]>([])
-  const [draftOverlay, setDraftOverlay] = React.useState<ChartDraftOverlay>({
+  const [, setDraftOverlay] = React.useState<ChartDraftOverlay>({
     active: false,
     side: "BUY",
     lotSize: 0.1,
@@ -53,11 +79,6 @@ export default function TerminalPage() {
     tpPrice: null,
     slPrice: null,
   })
-  const [externalDraftSync, setExternalDraftSync] = React.useState<{
-    kind: "tp" | "sl"
-    price: number
-    nonce: number
-  } | null>(null)
   const [externalSignalLoad, setExternalSignalLoad] = React.useState<{
     side: ForexSide
     nonce: number
@@ -65,11 +86,17 @@ export default function TerminalPage() {
 
   const instruments = session?.instruments ?? []
   const quotes = session?.quotes ?? {}
+  const openPositions = session?.open_positions ?? []
+  const pendingOrders = session?.pending_orders ?? []
+  const floatingPnl = session?.account.floating_pnl_usd ?? 0
+
   const activeInstrument = React.useMemo(
     () => instruments.find((i) => i.symbol === activeSymbol) ?? instruments[0] ?? null,
     [instruments, activeSymbol],
   )
-  const activeQuote = activeInstrument ? quotes[activeInstrument.symbol] ?? session?.active_quote ?? null : null
+  const activeQuote = activeInstrument
+    ? quotes[activeInstrument.symbol] ?? session?.active_quote ?? null
+    : null
 
   // Fetch latest Phase 6.5 causal signals quietly for the Signals dock tab
   React.useEffect(() => {
@@ -102,10 +129,6 @@ export default function TerminalPage() {
     [setActiveIndicators],
   )
 
-  const handleDragDraftTpSl = React.useCallback((kind: "tp" | "sl", price: number) => {
-    setExternalDraftSync({ kind, price, nonce: Date.now() })
-  }, [])
-
   const handleOneClickOrder = React.useCallback(
     async (side: ForexSide, lot: number) => {
       if (!activeInstrument) return
@@ -120,190 +143,254 @@ export default function TerminalPage() {
     [activeInstrument, placeOrder],
   )
 
+  const handleExecuteChartBox = React.useCallback(
+    async (box: RiskRewardBox) => {
+      if (!activeInstrument || !activeQuote) return
+      const refPrice = box.side === "BUY" ? activeQuote.ask : activeQuote.bid
+      const distPips = Math.abs(box.entryPrice - refPrice) / Math.max(activeInstrument.pip_size, 1e-8)
+
+      let orderType: ForexOrderType = "MARKET"
+      let limitOrStop: number | null = null
+      if (distPips > 5) {
+        limitOrStop = Number(box.entryPrice.toFixed(activeInstrument.price_precision))
+        if (box.side === "BUY") {
+          orderType = box.entryPrice < refPrice ? "BUY_LIMIT" : "BUY_STOP"
+        } else {
+          orderType = box.entryPrice > refPrice ? "SELL_LIMIT" : "SELL_STOP"
+        }
+      }
+
+      await placeOrder({
+        symbol: activeInstrument.symbol,
+        side: box.side,
+        order_type: orderType,
+        lot_size: Math.max(activeInstrument.min_lot, Number(box.lotSize.toFixed(2))),
+        limit_or_stop_price: limitOrStop,
+        tp_price: Number(box.targetPrice.toFixed(activeInstrument.price_precision)),
+        sl_price: Number(box.stopPrice.toFixed(activeInstrument.price_precision)),
+        acknowledge_context_warning: true,
+      })
+    },
+    [activeInstrument, activeQuote, placeOrder],
+  )
+
+  const toggleDrawer = (target: Exclude<RightDrawer, "none">) => {
+    setRightDrawer((curr) => (curr === target ? "none" : target))
+  }
+
   return (
-    <div className="flex flex-1 flex-col bg-bn-bg">
-      {/* Mobile Terminal Sub-Tabs (< lg) */}
-      <div className="grid grid-cols-3 border-b border-bn-line bg-[#14161b] text-[12px] font-semibold lg:hidden">
-        {(
-          [
-            { id: "chart", label: "Chart" },
-            { id: "positions", label: `Positions (${session?.open_positions.length ?? 0})` },
-            { id: "markets", label: "Watchlist" },
-          ] as { id: MobileTerminalTab; label: string }[]
-        ).map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => setMobileTab(t.id)}
-            className={cn(
-              "relative py-2.5 text-center",
-              mobileTab === t.id ? "text-bn-yellow" : "text-bn-sub",
-            )}
-          >
-            {t.label}
-            {mobileTab === t.id && (
-              <span className="absolute inset-x-4 bottom-0 h-[2px] bg-bn-yellow" />
-            )}
-          </button>
-        ))}
-      </div>
-
-      {/* Main 3-Column Forex Terminal Grid */}
-      <main className="grid flex-1 grid-cols-1 lg:grid-cols-[230px_minmax(0,1fr)_305px] xl:grid-cols-[248px_minmax(0,1fr)_320px]">
-        {/* LEFT: Forex Watchlist */}
-        <div className={cn(mobileTab === "markets" ? "block" : "hidden lg:block")}>
-          <ForexWatchlistPanel
-            instruments={instruments}
-            quotes={quotes}
-            activeSymbol={activeSymbol}
-            onSelectSymbol={(sym) => {
-              selectSymbol(sym)
-              setFocusedPositionId(null)
-              setMobileTab("chart")
-            }}
-          />
-        </div>
-
-        {/* CENTER: Dominant Candlestick Chart + Bottom Positions Dock */}
-        <div className="flex min-w-0 flex-col">
-          <div className={cn(mobileTab === "chart" ? "block" : "hidden lg:block")}>
+    <div className="flex flex-1 flex-col overflow-hidden bg-[#131722]">
+      {/* Spacious Workspace Body: Full-Bleed Chart + Optional Collapsible Right Drawer + Slim 42px TradingView Rail */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* CENTER COLUMN: Dominant Full-Bleed Chart + Optional Collapsible Bottom Positions Strip */}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="flex min-h-0 flex-1 flex-col">
             <ForexChartWorkspace
               instrument={activeInstrument}
               quote={activeQuote}
               candles={candles}
+              liveBarTick={liveBarTick}
               timeframe={timeframe}
               onSelectTimeframe={selectTimeframe}
+              streamPaused={streamPaused}
+              streamSpeed={streamSpeed}
+              onSetStreamPlayback={setStreamPlayback}
               activeIndicators={activeIndicators}
               onToggleIndicatorVisibility={handleToggleIndicatorVis}
               onRemoveIndicator={handleRemoveIndicator}
               onOpenIndicatorsModal={() => setIndicatorsModalOpen(true)}
-              openPositions={session?.open_positions ?? []}
-              focusedPositionId={focusedPositionId}
-              draftOverlay={draftOverlay}
-              onDragDraftTpSl={handleDragDraftTpSl}
+              onOpenSymbolModal={() => setSymbolModalOpen(true)}
+              onOpenOrderTicket={(side) => {
+                setOrderModalSide(side ?? "BUY")
+                setOrderModalOpen(true)
+              }}
+              openPositions={openPositions}
               onDragPositionTpSl={modifyPositionTpSl}
+              onExecuteChartBox={handleExecuteChartBox}
               onOneClickOrder={handleOneClickOrder}
               onStepReplay={stepReplay}
-              onResetReplay={resetReplay}
               isOfflineReplay={session?.mode === "OFFLINE_REPLAY"}
             />
           </div>
 
-          <div
+          {/* Slim Interactive Bottom Status Strip (click to expand/collapse mini-dock OR open full /positions page) */}
+          <div className="flex h-8 shrink-0 items-center justify-between border-t border-bn-line bg-[#14161b] px-3 text-[11px] select-none">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setShowBottomDock((v) => !v)}
+                className="inline-flex items-center gap-1.5 font-semibold text-bn-text hover:text-bn-yellow"
+              >
+                {showBottomDock ? (
+                  <ChevronDown className="h-3.5 w-3.5 text-bn-yellow" />
+                ) : (
+                  <ChevronUp className="h-3.5 w-3.5 text-bn-sub" />
+                )}
+                <span>
+                  Open Positions ({openPositions.length}) · Pending ({pendingOrders.length})
+                </span>
+              </button>
+
+              {openPositions.length > 0 && (
+                <span
+                  className={cn(
+                    "tnum rounded px-1.5 py-0.5 font-mono text-[10.5px] font-bold",
+                    floatingPnl >= 0
+                      ? "bg-[#089981]/20 text-[#22ab94]"
+                      : "bg-[#f23645]/20 text-[#f87171]",
+                  )}
+                >
+                  {floatingPnl >= 0 ? "+" : "-"}${Math.abs(floatingPnl).toFixed(2)}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => navigate("/positions")}
+                className="inline-flex items-center gap-1 rounded border border-bn-line bg-bn-card px-2 py-0.5 text-[10.5px] font-semibold text-bn-yellow hover:bg-bn-card2"
+              >
+                <Briefcase className="h-3 w-3" />
+                <span>Buka Halaman Positions &amp; Bulk Ops →</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Collapsible Bottom Positions Mini-Dock */}
+          {showBottomDock && (
+            <div className="max-h-[260px] shrink-0 overflow-y-auto border-t border-bn-line bg-bn-bg">
+              <PositionsBottomDock
+                instruments={instruments}
+                openPositions={openPositions}
+                pendingOrders={pendingOrders}
+                recentClosed={session?.recent_closed ?? []}
+                latestSignals={latestSignals}
+                focusedPositionId={focusedPositionId}
+                onFocusPosition={(posId, sym) => {
+                  setFocusedPositionId(posId)
+                  if (sym !== activeSymbol) selectSymbol(sym)
+                }}
+                onSetBreakEven={setBreakEven}
+                onPartialClose={partialClosePosition}
+                onClosePosition={closePosition}
+                onCloseAll={closeAllPositions}
+                onCancelPending={cancelPendingOrder}
+                onLoadSignal={(side) => {
+                  setExternalSignalLoad({ side, nonce: Date.now() })
+                  setRightDrawer("ticket")
+                }}
+              />
+            </div>
+          )}
+        </div>
+
+        {/* COLLAPSIBLE RIGHT DRAWER (Watchlist OR Full Order Ticket — only mounted when toggled open!) */}
+        {rightDrawer !== "none" && (
+          <aside
             className={cn(
-              "flex flex-1 flex-col",
-              mobileTab === "positions" ? "flex" : "hidden lg:flex",
+              "fixed inset-y-12 right-0 z-30 flex flex-col border-l border-bn-line bg-bn-bg shadow-2xl md:static md:inset-auto md:z-auto md:shadow-none",
+              rightDrawer === "watchlist" ? "w-[265px]" : "w-[320px]",
             )}
           >
-            <PositionsBottomDock
-              instruments={instruments}
-              openPositions={session?.open_positions ?? []}
-              pendingOrders={session?.pending_orders ?? []}
-              recentClosed={session?.recent_closed ?? []}
-              latestSignals={latestSignals}
-              focusedPositionId={focusedPositionId}
-              onFocusPosition={(posId, sym) => {
-                setFocusedPositionId(posId)
-                if (sym !== activeSymbol) selectSymbol(sym)
-                setMobileTab("chart")
-              }}
-              onSetBreakEven={setBreakEven}
-              onPartialClose={partialClosePosition}
-              onClosePosition={closePosition}
-              onCloseAll={closeAllPositions}
-              onCancelPending={cancelPendingOrder}
-              onLoadSignal={(side) => {
-                setExternalSignalLoad({ side, nonce: Date.now() })
-                if (window.innerWidth < 1024) setMobileSheetOpen(true)
-              }}
-            />
-          </div>
-        </div>
-
-        {/* RIGHT: Forex Order Ticket (Desktop fixed panel) */}
-        <div className="hidden lg:block">
-          <ForexOrderTicket
-            instrument={activeInstrument}
-            quote={activeQuote}
-            allQuotes={quotes}
-            account={session?.account ?? null}
-            sessionClock={session?.session_clock ?? null}
-            shockGuard={session?.shock_guard ?? null}
-            externalDraftSync={externalDraftSync}
-            externalSignalLoad={externalSignalLoad}
-            onDraftChange={setDraftOverlay}
-            onSubmitOrder={placeOrder}
-          />
-        </div>
-      </main>
-
-      {/* Mobile Sticky BUY / SELL Trigger Bar -> opens Order Ticket Bottom Sheet */}
-      {activeQuote && activeInstrument && (
-        <div className="sticky bottom-14 z-20 grid grid-cols-2 gap-2 border-t border-bn-line bg-[#14161b] p-2 lg:hidden">
-          <button
-            type="button"
-            onClick={() => {
-              setExternalSignalLoad({ side: "SELL", nonce: Date.now() })
-              setMobileSheetOpen(true)
-            }}
-            className="rounded bg-bn-red py-2 text-[12px] font-bold text-white"
-          >
-            SELL {activeQuote.bid.toFixed(activeInstrument.price_precision)}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setExternalSignalLoad({ side: "BUY", nonce: Date.now() })
-              setMobileSheetOpen(true)
-            }}
-            className="rounded bg-bn-green py-2 text-[12px] font-bold text-white"
-          >
-            BUY {activeQuote.ask.toFixed(activeInstrument.price_precision)}
-          </button>
-        </div>
-      )}
-
-      {/* Mobile Slide-Up Order Ticket Bottom Sheet */}
-      {mobileSheetOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-end bg-black/70 lg:hidden"
-          onClick={() => setMobileSheetOpen(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="max-h-[85vh] w-full overflow-y-auto rounded-t-lg border-t border-bn-line bg-bn-bg"
-          >
-            <div className="flex items-center justify-between border-b border-bn-line px-4 py-2.5">
-              <span className="text-[13px] font-bold text-bn-text">
-                Order Ticket — {activeInstrument?.display_name}
+            <div className="flex h-9 shrink-0 items-center justify-between border-b border-bn-line bg-[#14161b] px-3">
+              <span className="text-[12px] font-bold text-bn-text">
+                {rightDrawer === "watchlist" ? "Watchlist & Live Quotes" : "Pro Order Ticket"}
               </span>
               <button
                 type="button"
-                onClick={() => setMobileSheetOpen(false)}
-                className="rounded p-1 text-bn-sub hover:text-bn-text"
+                onClick={() => setRightDrawer("none")}
+                className="rounded p-1 text-bn-sub hover:bg-bn-card hover:text-bn-text"
+                title="Tutup panel samping agar chart lega"
               >
-                <X className="h-4 w-4" />
+                <X className="h-3.5 w-3.5" />
               </button>
             </div>
-            <ForexOrderTicket
-              instrument={activeInstrument}
-              quote={activeQuote}
-              allQuotes={quotes}
-              account={session?.account ?? null}
-              sessionClock={session?.session_clock ?? null}
-              shockGuard={session?.shock_guard ?? null}
-              externalDraftSync={externalDraftSync}
-              externalSignalLoad={externalSignalLoad}
-              onDraftChange={setDraftOverlay}
-              onSubmitOrder={async (p) => {
-                const ok = await placeOrder(p)
-                if (ok) setMobileSheetOpen(false)
-                return ok
-              }}
-            />
-          </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {rightDrawer === "watchlist" ? (
+                <ForexWatchlistPanel
+                  instruments={instruments}
+                  quotes={quotes}
+                  activeSymbol={activeSymbol}
+                  onSelectSymbol={(sym) => {
+                    selectSymbol(sym)
+                    setFocusedPositionId(null)
+                    if (window.innerWidth < 768) setRightDrawer("none")
+                  }}
+                />
+              ) : (
+                <ForexOrderTicket
+                  instrument={activeInstrument}
+                  quote={activeQuote}
+                  allQuotes={quotes}
+                  account={session?.account ?? null}
+                  sessionClock={session?.session_clock ?? null}
+                  shockGuard={session?.shock_guard ?? null}
+                  externalSignalLoad={externalSignalLoad}
+                  onDraftChange={setDraftOverlay}
+                  onSubmitOrder={placeOrder}
+                />
+              )}
+            </div>
+          </aside>
+        )}
+
+        {/* SLIM 42px TRADINGVIEW-STYLE RIGHT ICON RAIL (Interactive Sidebar Toggles!) */}
+        <div className="flex w-[42px] shrink-0 flex-col items-center gap-1.5 border-l border-bn-line bg-[#14161b] py-2.5 select-none">
+          <RailButton
+            active={rightDrawer === "watchlist"}
+            onClick={() => toggleDrawer("watchlist")}
+            title="Buka / Tutup Watchlist Pair"
+            icon={<List className="h-4 w-4" />}
+          />
+          <RailButton
+            active={rightDrawer === "ticket"}
+            onClick={() => toggleDrawer("ticket")}
+            title="Buka / Tutup Panel Order Ticket"
+            icon={<ReceiptText className="h-4 w-4" />}
+          />
+          <RailButton
+            active={showBottomDock}
+            onClick={() => setShowBottomDock((v) => !v)}
+            title="Buka / Tutup Dock Posisi Bawah"
+            icon={<PanelBottom className="h-4 w-4" />}
+            badge={openPositions.length > 0 ? openPositions.length : undefined}
+          />
+          <div className="my-1 h-[1px] w-5 bg-bn-line" />
+          <RailButton
+            active={false}
+            onClick={() => navigate("/positions")}
+            title="Halaman Khusus Positions & Bulk Operations"
+            icon={<Briefcase className="h-4 w-4 text-bn-yellow" />}
+          />
         </div>
-      )}
+      </div>
+
+      {/* TradingView Symbol Search Modal (Image 5) */}
+      <SymbolSearchModal
+        open={symbolModalOpen}
+        onClose={() => setSymbolModalOpen(false)}
+        instruments={instruments}
+        quotes={quotes}
+        activeSymbol={activeSymbol}
+        onSelectSymbol={(sym) => {
+          selectSymbol(sym)
+          setFocusedPositionId(null)
+        }}
+      />
+
+      {/* Clean Focused MT5 Order Entry Modal (Image 3) */}
+      <Mt5OrderModal
+        open={orderModalOpen}
+        onClose={() => setOrderModalOpen(false)}
+        initialSide={orderModalSide}
+        instrument={activeInstrument}
+        quote={activeQuote}
+        account={session?.account ?? null}
+        shockGuard={session?.shock_guard ?? null}
+        onSubmitOrder={placeOrder}
+      />
 
       {/* 19-Indicator Causal Modal */}
       <IndicatorPickerModal
@@ -316,5 +403,40 @@ export default function TerminalPage() {
         onDeletePreset={deleteIndicatorPreset}
       />
     </div>
+  )
+}
+
+function RailButton({
+  active,
+  onClick,
+  title,
+  icon,
+  badge,
+}: {
+  active: boolean
+  onClick: () => void
+  title: string
+  icon: React.ReactNode
+  badge?: number
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={title}
+      className={cn(
+        "relative grid h-8 w-8 place-items-center rounded transition-colors",
+        active
+          ? "bg-bn-yellow text-[#131722]"
+          : "text-bn-sub hover:bg-bn-card hover:text-bn-text",
+      )}
+    >
+      {icon}
+      {badge !== undefined && badge > 0 && (
+        <span className="tnum absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#2962ff] px-1 text-[9px] font-bold text-white">
+          {badge}
+        </span>
+      )}
+    </button>
   )
 }

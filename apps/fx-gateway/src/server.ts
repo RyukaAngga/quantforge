@@ -120,6 +120,11 @@ export function createFxGatewayServer(options: FxGatewayOptions): FxGatewayInsta
   const eventBus = new StreamEventBus();
   let shockGuardSimToggle = false;
   let liveSchedulerTimer: ReturnType<typeof setInterval> | null = null;
+  let microTickTimer: ReturnType<typeof setInterval> | null = null;
+  let streamPaused = false;
+  let streamSpeed: 1 | 3 | 10 = 1;
+  let activeStreamSymbol = 'EURUSD';
+  let activeStreamTimeframe: TimeframeKey = '1h';
 
   const broadcastEvent = (type: string, data: unknown) => {
     eventBus.broadcastRaw(type, data);
@@ -240,6 +245,22 @@ export function createFxGatewayServer(options: FxGatewayOptions): FxGatewayInsta
         if (evs.length > 0) {
           emitBrokerEvents(evs, 'LIVE_PUBLIC');
         }
+        if (sym === activeStreamSymbol) {
+          const latestBar = marketHub.getLatestBar(sym, activeStreamTimeframe);
+          if (latestBar) {
+            eventBus.emitGranular('candle.update', q.timestamp_us, 'LIVE_PUBLIC', {
+              symbol: latestBar.symbol,
+              timeframe: latestBar.timeframe,
+              start_time_us: latestBar.start_time_us,
+              open: latestBar.open,
+              high: latestBar.high,
+              low: latestBar.low,
+              close: latestBar.close,
+              volume: latestBar.volume,
+              is_closed: false,
+            });
+          }
+        }
       }
     }
 
@@ -341,7 +362,10 @@ export function createFxGatewayServer(options: FxGatewayOptions): FxGatewayInsta
         if (typeof body.mode === 'string' && (body.mode === 'OFFLINE_REPLAY' || body.mode === 'LIVE_PUBLIC')) {
           marketHub.setMode(body.mode);
           if (body.mode === 'LIVE_PUBLIC') {
+            marketHub.startBinancePublicWebSocket();
             await marketHub.refreshLiveQuotesIfEnabled();
+          } else {
+            marketHub.stopBinancePublicWebSocket();
           }
         }
         if (typeof body.shock_guard_sim === 'boolean') {
@@ -351,6 +375,26 @@ export function createFxGatewayServer(options: FxGatewayOptions): FxGatewayInsta
         const snap = buildSessionPayload();
         broadcastEvent('session_update', snap);
         sendJson(res, 200, snap);
+        return;
+      }
+
+      // 4b. Stream Real-Time Playback Controls (Active Symbol/TF, Pause/Resume, Speed 1x/3x/10x)
+      if (method === 'POST' && pathname === '/api/fx/stream/control') {
+        const body = await readJsonBody(req);
+        if (typeof body.paused === 'boolean') streamPaused = body.paused;
+        if (body.speed === 1 || body.speed === 3 || body.speed === 10) streamSpeed = body.speed;
+        if (typeof body.active_symbol === 'string' && body.active_symbol.trim()) {
+          activeStreamSymbol = body.active_symbol.toUpperCase().replace(/[^A-Z0-9]/g, '');
+        }
+        if (typeof body.active_timeframe === 'string') {
+          activeStreamTimeframe = parseTimeframe(body.active_timeframe);
+        }
+        sendJson(res, 200, {
+          paused: streamPaused,
+          speed: streamSpeed,
+          active_symbol: activeStreamSymbol,
+          active_timeframe: activeStreamTimeframe,
+        });
         return;
       }
 
@@ -559,7 +603,44 @@ export function createFxGatewayServer(options: FxGatewayOptions): FxGatewayInsta
         return;
       }
 
-      // 9. Positions: Modify TP/SL (Drag-and-Drop), Set BEP, Partial Close, Close, Close All
+      // 9. Positions: Bulk Ops, Cancel All Pending, Modify TP/SL, Set BEP, Partial Close, Close, Close All
+      if (method === 'POST' && pathname === '/api/fx/orders/cancel-all') {
+        const cancelled = broker.cancelAllPendingOrders(DEFAULT_ACCOUNT_ID);
+        const session = buildSessionPayload();
+        broadcastEvent('session_update', session);
+        sendJson(res, 200, { cancelled_count: cancelled.length, cancelled, session });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/fx/positions/bulk') {
+        const body = await readJsonBody(req);
+        const action = String(body.action ?? 'CLOSE_ALL').toUpperCase() as
+          | 'CLOSE_ALL'
+          | 'CLOSE_PROFITABLE'
+          | 'CLOSE_LOSING'
+          | 'SET_ALL_BEP'
+          | 'CLOSE_SELECTED';
+        const positionIds = Array.isArray(body.position_ids)
+          ? body.position_ids.map((v) => String(v))
+          : undefined;
+        const nowTs = marketHub.getCurrentTimestampUs();
+        const result = broker.bulkOperatePositions(
+          action,
+          marketHub.getQuotesMap(),
+          nowTs,
+          positionIds,
+          DEFAULT_ACCOUNT_ID,
+        );
+        for (const c of result.closed_positions) {
+          emitClosedPositionEvent(c, nowTs, marketHub.getMode());
+        }
+        emitPositionPnlSnapshot(nowTs, marketHub.getMode());
+        const session = buildSessionPayload();
+        broadcastEvent('session_update', session);
+        sendJson(res, 200, { ...result, session });
+        return;
+      }
+
       if (method === 'POST' && pathname === '/api/fx/positions/close-all') {
         const closed = broker.closeAllPositions(
           marketHub.getQuotesMap(),
@@ -905,11 +986,92 @@ export function createFxGatewayServer(options: FxGatewayOptions): FxGatewayInsta
         server.listen(port, host, () => {
           const addr = server.address();
           const boundPort = typeof addr === 'object' && addr ? addr.port : port;
-          if (options.enableLiveScheduler !== false && options.allowLiveNetwork !== false) {
-            liveSchedulerTimer = setInterval(() => {
-              void refreshLiveQuotesAndEvaluate();
-            }, 10_000);
-            liveSchedulerTimer.unref();
+          if (options.enableLiveScheduler !== false) {
+            if (options.allowLiveNetwork !== false) {
+              marketHub.setExternalLiveTickHandler((sym, prevBid, q) => {
+                if (streamPaused) return;
+                const sess = detectActiveUtcSessions(q.timestamp_us).primary_session;
+                eventBus.emitGranular('quote.tick', q.timestamp_us, 'LIVE_PUBLIC', {
+                  symbol: q.symbol,
+                  bid: q.bid,
+                  ask: q.ask,
+                  spread_pips: q.spread_pips,
+                  session: sess,
+                });
+                const evs = broker.evaluateLiveQuoteTick(prevBid, q, marketHub.getQuotesMap(), DEFAULT_ACCOUNT_ID);
+                if (evs.length > 0) {
+                  emitBrokerEvents(evs, 'LIVE_PUBLIC');
+                  broadcastEvent('session_update', buildSessionPayload(sym));
+                }
+                if (sym === activeStreamSymbol) {
+                  const last = marketHub.getLatestBar(sym, activeStreamTimeframe);
+                  if (last) {
+                    eventBus.emitGranular('candle.update', q.timestamp_us, 'LIVE_PUBLIC', {
+                      symbol: last.symbol,
+                      timeframe: last.timeframe,
+                      start_time_us: last.start_time_us,
+                      open: last.open,
+                      high: last.high,
+                      low: last.low,
+                      close: last.close,
+                      volume: last.volume,
+                      is_closed: false,
+                    });
+                  }
+                  emitPositionPnlSnapshot(q.timestamp_us, 'LIVE_PUBLIC');
+                }
+              });
+              if (marketHub.getMode() === 'LIVE_PUBLIC') {
+                marketHub.startBinancePublicWebSocket();
+              }
+              liveSchedulerTimer = setInterval(() => {
+                if (!streamPaused) void refreshLiveQuotesAndEvaluate();
+              }, 6_000);
+              liveSchedulerTimer.unref();
+            }
+
+            // Continuous 1-second real-time tick pulse so charts & prices visibly breathe in real time!
+            microTickTimer = setInterval(() => {
+              if (streamPaused) return;
+              const tick = marketHub.emitLiveMicroTick(
+                activeStreamSymbol,
+                activeStreamTimeframe,
+                streamSpeed,
+              );
+              if (!tick) return;
+              const modeNow = marketHub.getMode();
+              const sess = detectActiveUtcSessions(tick.quote.timestamp_us).primary_session;
+              eventBus.emitGranular('quote.tick', tick.quote.timestamp_us, modeNow, {
+                symbol: tick.quote.symbol,
+                bid: tick.quote.bid,
+                ask: tick.quote.ask,
+                spread_pips: tick.quote.spread_pips,
+                session: sess,
+              });
+              eventBus.emitGranular('candle.update', tick.quote.timestamp_us, modeNow, {
+                symbol: tick.bar.symbol,
+                timeframe: tick.bar.timeframe,
+                start_time_us: tick.bar.start_time_us,
+                open: tick.bar.open,
+                high: tick.bar.high,
+                low: tick.bar.low,
+                close: tick.bar.close,
+                volume: tick.bar.volume,
+                is_closed: tick.barClosed,
+              });
+              const evs = broker.evaluateLiveQuoteTick(
+                tick.prevBid,
+                tick.quote,
+                marketHub.getQuotesMap(),
+                DEFAULT_ACCOUNT_ID,
+              );
+              if (evs.length > 0) {
+                emitBrokerEvents(evs, modeNow);
+                broadcastEvent('session_update', buildSessionPayload(activeStreamSymbol));
+              }
+              emitPositionPnlSnapshot(tick.quote.timestamp_us, modeNow);
+            }, 900);
+            microTickTimer.unref();
           }
           resolve({ host, port: boundPort });
         });
@@ -920,6 +1082,11 @@ export function createFxGatewayServer(options: FxGatewayOptions): FxGatewayInsta
           clearInterval(liveSchedulerTimer);
           liveSchedulerTimer = null;
         }
+        if (microTickTimer) {
+          clearInterval(microTickTimer);
+          microTickTimer = null;
+        }
+        marketHub.stopBinancePublicWebSocket();
         eventBus.closeAll();
         server.close(() => {
           db.close();

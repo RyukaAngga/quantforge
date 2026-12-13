@@ -175,6 +175,32 @@ export const fxApi = {
     return requestJson("/api/fx/positions/close-all", { method: "POST" })
   },
 
+  bulkOperatePositions(payload: {
+    action: "CLOSE_ALL" | "CLOSE_PROFITABLE" | "CLOSE_LOSING" | "SET_ALL_BEP" | "CLOSE_SELECTED"
+    position_ids?: string[]
+  }): Promise<{ affected_count: number; skipped_count: number; session: FxSessionPayload }> {
+    return requestJson("/api/fx/positions/bulk", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    })
+  },
+
+  cancelAllPendingOrders(): Promise<{ cancelled_count: number; session: FxSessionPayload }> {
+    return requestJson("/api/fx/orders/cancel-all", { method: "POST" })
+  },
+
+  controlStream(payload: {
+    paused?: boolean
+    speed?: 1 | 3 | 10
+    active_symbol?: string
+    active_timeframe?: TimeframeKey
+  }): Promise<{ paused: boolean; speed: 1 | 3 | 10; active_symbol: string; active_timeframe: TimeframeKey }> {
+    return requestJson("/api/fx/stream/control", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    })
+  },
+
   stepReplay(
     symbol: string,
     timeframe: TimeframeKey,
