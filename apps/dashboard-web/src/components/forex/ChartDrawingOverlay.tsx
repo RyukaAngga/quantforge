@@ -103,6 +103,12 @@ export function ChartDrawingOverlay({
 
   const precision = instrument?.price_precision ?? 5
   const pipSize = instrument?.pip_size ?? 0.0001
+
+  // Reset active chain whenever user switches tool or presses Esc
+  React.useEffect(() => {
+    setDraftP1(null)
+    setHoverPt(null)
+  }, [activeTool])
   const openPosMap = React.useMemo(
     () => new Map(openPositions.map((p) => [p.position_id, p])),
     [openPositions],
@@ -245,7 +251,39 @@ export function ChartDrawingOverlay({
       return
     }
 
-    // 2-point tools: trendline, arrow, rect, fib
+    // Continuous chained drawing for Trendline & Arrow:
+    // Click 1 sets start; each next single click commits segment & chains from that point;
+    // Double-click (or Esc / right-click) releases the tool cleanly without duplicate zero-length segments!
+    if (activeTool === "trendline" || activeTool === "arrow") {
+      if (ev.detail >= 2) {
+        setDraftP1(null)
+        setHoverPt(null)
+        onToolComplete()
+        return
+      }
+      if (!draftP1) {
+        setDraftP1(pt)
+        setHoverPt(pt)
+      } else {
+        const isSamePoint =
+          draftP1.time === pt.time && Math.abs(draftP1.price - pt.price) < pipSize * 0.1
+        if (!isSamePoint) {
+          onAddDrawing({
+            id: `drw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            type: activeTool,
+            p1: draftP1,
+            p2: pt,
+            color: activeTool === "trendline" ? "#fcd535" : "#38bdf8",
+          })
+          // Chain next segment seamlessly from the clicked endpoint!
+          setDraftP1(pt)
+          setHoverPt(pt)
+        }
+      }
+      return
+    }
+
+    // 2-point tools: rect, fib
     if (!draftP1) {
       setDraftP1(pt)
     } else {
@@ -254,13 +292,26 @@ export function ChartDrawingOverlay({
         type: activeTool,
         p1: draftP1,
         p2: pt,
-        color:
-          activeTool === "trendline"
-            ? "#fcd535"
-            : activeTool === "arrow"
-              ? "#38bdf8"
-              : "#a855f7",
+        color: "#a855f7",
       })
+      setDraftP1(null)
+      setHoverPt(null)
+      onToolComplete()
+    }
+  }
+
+  const handleCanvasDoubleClick = (ev: React.MouseEvent) => {
+    if (activeTool === "trendline" || activeTool === "arrow") {
+      ev.stopPropagation()
+      setDraftP1(null)
+      setHoverPt(null)
+      onToolComplete()
+    }
+  }
+
+  const handleCanvasContextMenu = (ev: React.MouseEvent) => {
+    if (activeTool !== "cursor") {
+      ev.preventDefault()
       setDraftP1(null)
       setHoverPt(null)
       onToolComplete()
@@ -420,6 +471,8 @@ export function ChartDrawingOverlay({
   return (
     <div
       onClick={handleCanvasClick}
+      onDoubleClick={handleCanvasDoubleClick}
+      onContextMenu={handleCanvasContextMenu}
       onMouseMove={handleCanvasMove}
       className={cn(
         "absolute inset-0 z-10 overflow-hidden",
@@ -436,7 +489,18 @@ export function ChartDrawingOverlay({
           activeTool !== "long_box" &&
           activeTool !== "short_box" &&
           renderDrawing(
-            { id: "preview", type: activeTool, p1: draftP1, p2: hoverPt, color: "#fcd535" },
+            {
+              id: "preview",
+              type: activeTool,
+              p1: draftP1,
+              p2: hoverPt,
+              color:
+                activeTool === "trendline"
+                  ? "#fcd535"
+                  : activeTool === "arrow"
+                    ? "#38bdf8"
+                    : "#a855f7",
+            },
             true,
           )}
       </svg>
