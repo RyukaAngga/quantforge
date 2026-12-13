@@ -1029,10 +1029,10 @@ async function prepareBinaryCache({
   });
   const intake = await adapter.loadDirectory(resolvedDir);
 
-  const identityMatches = intake.manifest.dataset_identity_raw === lock2.dev_dataset_identity_raw;
+  const identityMatches = intake.manifest.dataset_identity_raw === lock2.dataset_identity_raw;
   if (!identityMatches) {
     throw new Error(
-      `DATASET_IDENTITY_MISMATCH: loaded "${intake.manifest.dataset_identity_raw}" !== expected "${lock2.dev_dataset_identity_raw}"`,
+      `DATASET_IDENTITY_MISMATCH: loaded "${intake.manifest.dataset_identity_raw}" !== expected "${lock2.dataset_identity_raw}"`,
     );
   }
 
@@ -1450,7 +1450,7 @@ export async function runPrereg002Study(options) {
 
     const signature = makeRunSignature({
       gitCommit: gitState.headCommit,
-      datasetIdentityRaw: lock2.dev_dataset_identity_raw,
+      datasetIdentityRaw: lock2.dataset_identity_raw,
       preregSha: gov.prereg002_sha256,
       cfg,
     });
