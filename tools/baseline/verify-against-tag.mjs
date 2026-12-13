@@ -35,6 +35,7 @@ export const PROTECTED_ROOTS = [
   'tests/phase5',
   'tests/phase5_2a',
   'tests/phase5_2b',
+  'tests/phase5_3',
   'tests/phase6',
   'tests/phase6_1',
   'tests/phase6_5',
@@ -43,6 +44,7 @@ export const PROTECTED_ROOTS = [
   'tests/phase8',
   'tests/phase9',
   'tests/phase9_1',
+  'tests/phase10',
   'docs',
   '.agents',
 ];
@@ -51,13 +53,15 @@ export const PROTECTED_FILES = ['AGENTS.md', 'package-lock.json'];
 
 const ALL_PROTECTED_PATHS = [...PROTECTED_ROOTS, ...PROTECTED_FILES];
 
-export const DEFAULT_BASELINE_TAG = 'phase9.1-accepted';
+export const DEFAULT_BASELINE_TAG = 'phase5.3-accepted';
 
 /**
  * Pinned commit SHA-1 for known immutable baseline tags so accidental or malicious
  * tag re-pointing (`git tag -f`) is detected immediately.
  */
 export const PINNED_TAG_COMMITS = Object.freeze({
+  'phase5.3-accepted': '5eabb6c042138b3ed85a0f8397016b6e6008dc62',
+  'phase10-accepted': 'ec1798c2104f761f34e92143c60c5aff1802bc33',
   'phase9.1-accepted': '348ef9d3ef7f0b6f6f144ab47cd7b0be460211c3',
   'phase9-accepted': '749ed33458029b7d03c022132f9e62b0f3df2e6a',
   'phase8-accepted': '3e297a52cfb039660be814c7f45ededae2a569b9',
