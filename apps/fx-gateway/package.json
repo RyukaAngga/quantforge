@@ -1,0 +1,13 @@
+{
+  "name": "@quantforge/fx-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "QuantForge Phase 10 — local Forex paper-trading broker, node:sqlite store, and QuantForge Phase 6.5-9 API gateway (paper-only, zero live execution)",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "tsc -p tsconfig.json && node dist/index.js",
+    "start": "node dist/index.js"
+  }
+}
