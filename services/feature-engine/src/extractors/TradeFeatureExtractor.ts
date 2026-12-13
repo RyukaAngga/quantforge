@@ -21,14 +21,34 @@ export class TradeFeatureExtractor {
       const vwapDeviation = vwap !== null && vwap > 0 ? (pClose - vwap) / vwap : null;
       const avgTradeSize = tradeCount !== null && tradeCount > 0 && vBase > 0 ? vBase / tradeCount : null;
 
+      // Phase 5.3 / PREREG-002: derive buy_volume_ratio & volume_imbalance from optional kline taker_buy_base_volume
+      let buyVolumeRatio: number | null = null;
+      let volumeImbalance: number | null = null;
+      let isConsistent = true;
+      if (candle.taker_buy_base_volume !== undefined) {
+        const takerBuyBase = Number.parseFloat(candle.taker_buy_base_volume);
+        if (!Number.isFinite(takerBuyBase) || takerBuyBase < 0) {
+          isConsistent = false;
+        } else if (vBase > 0) {
+          if (takerBuyBase > vBase * (1 + 1e-9)) {
+            isConsistent = false;
+          } else {
+            const clampedRatio = Math.max(0.0, Math.min(1.0, takerBuyBase / vBase));
+            buyVolumeRatio = clampedRatio;
+            volumeImbalance = Math.max(-1.0, Math.min(1.0, (2 * takerBuyBase - vBase) / vBase));
+          }
+        }
+        // When vBase === 0: leave buyVolumeRatio & volumeImbalance as null -> rejected as INVALID_FEATURES in candle-flow-v1.0.0
+      }
+
       return {
         trade_count: tradeCount,
-        buy_volume_ratio: null,
-        volume_imbalance: null,
+        buy_volume_ratio: buyVolumeRatio,
+        volume_imbalance: volumeImbalance,
         average_trade_size: avgTradeSize,
         vwap,
         vwap_deviation: vwapDeviation,
-        is_volume_consistent: true,
+        is_volume_consistent: isConsistent,
       };
     }
 

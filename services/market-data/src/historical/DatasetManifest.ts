@@ -12,6 +12,10 @@ export const IGNORED_KLINE_COLUMNS: readonly string[] = Object.freeze([
   'ignore',
 ]);
 
+export const IGNORED_KLINE_COLUMNS_WITH_FLOW: readonly string[] = Object.freeze([
+  'ignore',
+]);
+
 export interface DatasetFileManifestEntry {
   readonly filename: string;
   readonly byte_length: number;

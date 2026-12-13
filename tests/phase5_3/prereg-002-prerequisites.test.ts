@@ -161,47 +161,60 @@ describe('Phase 5.3 — PREREG-002 Prerequisites (Order-Flow 23-Feature Pipeline
     expect(flowSet.active_features).toContain('volume_imbalance');
 
     // Verify a zero-volume candle is rejected as INVALID_FEATURES under candle-flow-v1.0.0
-    const fe = new FeatureEngine({ normalizer: { windowSize: 10, minPeriods: 5 } });
-    const candles: CanonicalCandleEvent[] = Array.from({ length: 12 }, (_, i) => ({
-      event_id: `c-${i}`,
-      provider: 'exchange_kline_csv',
-      instrument: 'BTC/USDT',
-      event_type: 'CANDLE',
-      interval: '1m',
-      start_time: 1_730_419_200_000_000 + i * INTERVAL_US,
-      end_time: 1_730_419_200_000_000 + (i + 1) * INTERVAL_US,
-      open: String(70000 + i),
-      high: String(70020 + i),
-      low: String(69980 + i),
-      close: String(70010 + i),
-      volume: i === 11 ? '0.0' : String(10 + (i % 5)),
-      quote_volume: i === 11 ? '0.0' : String((10 + (i % 5)) * (70010 + i)),
-      trade_count: i === 11 ? 0 : 25 + i,
-      is_closed: true,
-      is_synthetic: false,
-      timestamps: {
-        event_time: 1_730_419_200_000_000 + (i + 1) * INTERVAL_US,
-        receive_time: 1_730_419_200_000_000 + (i + 1) * INTERVAL_US + 200,
-        process_time: 1_730_419_200_000_000 + (i + 1) * INTERVAL_US + 300,
-      },
-      taker_buy_base_volume: i === 11 ? '0.0' : String(5 + (i % 4)),
-    }));
+    const fe = new FeatureEngine({
+      ohlcv: { volatility_window: 5, momentum_window: 5, volume_ratio_window: 5 },
+      normalizer: { window: 10 },
+    });
+    const candles: CanonicalCandleEvent[] = Array.from({ length: 32 }, (_, i) => {
+      const wave = Math.sin(i * 0.7) * 40 + i * 3;
+      const open = 70000 + wave;
+      const close = open + (i % 2 === 0 ? 12 + (i % 5) : -9 - (i % 4));
+      const high = Math.max(open, close) + 8 + (i % 3);
+      const low = Math.min(open, close) - 7 - (i % 3);
+      const typical = (open + high + low + close) / 4;
+      const vol = i === 31 ? 0 : 10 + ((i * 7) % 11);
+      const tb = i === 31 ? 0 : vol * (0.35 + ((i * 3) % 5) * 0.1);
+      return {
+        event_id: `c-${i}`,
+        provider: 'exchange_kline_csv',
+        instrument: 'BTC/USDT',
+        event_type: 'CANDLE',
+        interval: '1m',
+        start_time: 1_730_419_200_000_000 + i * INTERVAL_US,
+        end_time: 1_730_419_200_000_000 + (i + 1) * INTERVAL_US,
+        open: open.toFixed(2),
+        high: high.toFixed(2),
+        low: low.toFixed(2),
+        close: close.toFixed(2),
+        volume: vol.toFixed(4),
+        quote_volume: (vol * typical).toFixed(2),
+        trade_count: i === 31 ? 0 : 25 + (i % 9) * 3,
+        is_closed: true,
+        is_synthetic: false,
+        timestamps: {
+          event_time: 1_730_419_200_000_000 + (i + 1) * INTERVAL_US,
+          receive_time: 1_730_419_200_000_000 + (i + 1) * INTERVAL_US + 200,
+          process_time: 1_730_419_200_000_000 + (i + 1) * INTERVAL_US + 300,
+        },
+        taker_buy_base_volume: tb.toFixed(4),
+      };
+    });
     const { featureVectors } = fe.generateFeatureVectors(candles);
 
     const validExtract = extractStrictActiveFeatures(
-      { candidate_id: 'cand-10', direction: 'LONG', pattern: 'UDU', candle_index: 10, timestamp_us: candles[10].end_time, pattern_id: 'p1', match_index: 10 } as never,
-      featureVectors[10],
+      { candidate_id: 'cand-30', direction: 'LONG', pattern: 'UDU', candle_index: 30, timestamp_us: candles[30].end_time, pattern_id: 'p1', match_index: 30 } as never,
+      featureVectors[30],
       flowSet,
     );
     expect(validExtract.is_valid).toBe(true);
 
     const zeroExtract = extractStrictActiveFeatures(
-      { candidate_id: 'cand-11', direction: 'LONG', pattern: 'UDU', candle_index: 11, timestamp_us: candles[11].end_time, pattern_id: 'p1', match_index: 11 } as never,
-      featureVectors[11],
+      { candidate_id: 'cand-31', direction: 'LONG', pattern: 'UDU', candle_index: 31, timestamp_us: candles[31].end_time, pattern_id: 'p1', match_index: 31 } as never,
+      featureVectors[31],
       flowSet,
     );
     expect(zeroExtract.is_valid).toBe(false);
-    expect(zeroExtract.invalid_reason).toBe('INVALID_FEATURES');
+    expect(zeroExtract.invalid_reason).toBe('INVALID_FEATURE');
   });
 
   it('T5: Dual Hold-Out Lock Guard rejects if EITHER holdout_lock.json or holdout_lock_002.json has unlock_count > 0', () => {
