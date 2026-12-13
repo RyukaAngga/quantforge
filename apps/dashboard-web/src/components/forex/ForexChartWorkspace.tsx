@@ -88,7 +88,7 @@ interface ForexChartWorkspaceProps {
   isOfflineReplay: boolean
 }
 
-const TIMEFRAMES: TimeframeKey[] = ["1m", "5m", "15m", "1h", "4h", "1d"]
+const TIMEFRAMES: TimeframeKey[] = ["1s", "5s", "15s", "30s", "1m", "5m", "15m", "1h", "4h", "1d"]
 
 function toUtcSec(tsUs: number): UTCTimestamp {
   return Math.floor(tsUs / 1_000_000) as UTCTimestamp
@@ -156,7 +156,7 @@ export function ForexChartWorkspace({
     const bars = candles?.bars ?? []
     if (bars.length === 0) return 3600
     const last = bars[bars.length - 1]
-    return Math.max(60, Math.floor((last.timestamp_us - last.start_time_us) / 1_000_000))
+    return Math.max(1, Math.floor((last.timestamp_us - last.start_time_us) / 1_000_000))
   }, [candles])
 
   // Clear per-symbol drawings when symbol changes
@@ -237,7 +237,7 @@ export function ForexChartWorkspace({
         rightOffset: 24,
         minBarSpacing: 0.15,
         maxBarSpacing: 120,
-        shiftVisibleRangeOnNewBar: false,
+        shiftVisibleRangeOnNewBar: true,
       },
       handleScroll: {
         mouseWheel: true,
@@ -300,6 +300,10 @@ export function ForexChartWorkspace({
         precision,
         minMove: Number(Math.pow(10, -precision).toFixed(precision)),
       },
+    })
+
+    chart.timeScale().applyOptions({
+      secondsVisible: timeframe.endsWith("s"),
     })
 
     candleSeries.setData(
@@ -747,10 +751,10 @@ export function ForexChartWorkspace({
               layoutNonce={layoutNonce}
             />
 
-            {/* Sleek Tight-Fit TradingView One-Click SELL | Lot | BUY Widget */}
+            {/* Sleek Tight-Fit Sharp-Corner One-Click SELL | Lot | BUY Widget */}
             {quote && instrument && bidParts && askParts && (
               <div className="pointer-events-none absolute top-2.5 left-2.5 z-20 flex flex-col items-start gap-1.5 select-none">
-                <div className="pointer-events-auto inline-flex w-fit items-stretch overflow-hidden rounded-md border border-white/10 bg-[#131722]/95 shadow-lg backdrop-blur-xs">
+                <div className="pointer-events-auto inline-flex w-fit items-stretch overflow-hidden rounded-none border border-white/10 bg-[#131722]/95 shadow-lg backdrop-blur-xs">
                   <button
                     type="button"
                     onClick={() =>

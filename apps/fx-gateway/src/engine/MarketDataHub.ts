@@ -19,6 +19,10 @@ import type {
 import { roundTo } from './ForexMath.js';
 
 export const TIMEFRAME_US: Readonly<Record<TimeframeKey, number>> = {
+  '1s': 1_000_000,
+  '5s': 5_000_000,
+  '15s': 15_000_000,
+  '30s': 30_000_000,
   '1m': 60_000_000,
   '5m': 300_000_000,
   '15m': 900_000_000,
@@ -59,6 +63,10 @@ const YAHOO_PUBLIC_SYMBOLS: Readonly<Record<string, string>> = {
 };
 
 const YAHOO_INTERVAL_MAP: Readonly<Record<TimeframeKey, { interval: string; range: string }>> = {
+  '1s': { interval: '1m', range: '1d' },
+  '5s': { interval: '1m', range: '1d' },
+  '15s': { interval: '1m', range: '1d' },
+  '30s': { interval: '1m', range: '1d' },
   '1m': { interval: '1m', range: '1d' },
   '5m': { interval: '5m', range: '5d' },
   '15m': { interval: '15m', range: '5d' },
@@ -502,14 +510,18 @@ export class MarketDataHub {
     const intervalUs = TIMEFRAME_US[timeframe];
 
     // 1. Binance Vision Public Klines for 24/7 active spot pairs (BTCUSDT, XAUUSD/PAXGUSDT, EURUSD/EURUSDT)
-    //    so historical candles align 1:1 with Binance Vision WebSocket live ticks!
+    //    Supports native 1s klines + deterministic aggregation for 5s, 15s, 30s!
     const binanceSym = BINANCE_PUBLIC_SYMBOLS[inst.symbol];
     if (binanceSym) {
-      const url = `${BINANCE_REST_BASE}/api/v3/klines?symbol=${binanceSym}&interval=${timeframe}&limit=${Math.min(limit, 300)}`;
+      const isSubMinute =
+        timeframe === '1s' || timeframe === '5s' || timeframe === '15s' || timeframe === '30s';
+      const fetchInterval = isSubMinute ? '1s' : timeframe;
+      const fetchLimit = isSubMinute ? (timeframe === '1s' ? Math.min(limit, 300) : 1000) : Math.min(limit, 300);
+      const url = `${BINANCE_REST_BASE}/api/v3/klines?symbol=${binanceSym}&interval=${fetchInterval}&limit=${fetchLimit}`;
       const res = await this.fetchWithTimeout(url, 4500);
       if (res.ok) {
         const raw = (await res.json()) as Array<[number, string, string, string, string, string, number]>;
-        return raw
+        const parsed = raw
           .map((k) => ({
             symbol: inst.symbol,
             timeframe,
@@ -523,6 +535,35 @@ export class MarketDataHub {
             spread_price: spreadPrice,
           }))
           .filter((b) => Number.isFinite(b.open) && b.open > 0 && b.high >= b.low);
+
+        if (!isSubMinute || timeframe === '1s') {
+          return parsed.slice(-limit);
+        }
+
+        // Aggregate real 1s bars deterministically into 5s / 15s / 30s candles
+        const bucketMap = new Map<number, ReplayOhlcBar>();
+        for (const b of parsed) {
+          const bucketStart = Math.floor(b.start_time_us / intervalUs) * intervalUs;
+          const cur = bucketMap.get(bucketStart);
+          if (!cur) {
+            bucketMap.set(bucketStart, {
+              ...b,
+              start_time_us: bucketStart,
+              timestamp_us: bucketStart + intervalUs,
+            });
+          } else {
+            bucketMap.set(bucketStart, {
+              ...cur,
+              high: Math.max(cur.high, b.high),
+              low: Math.min(cur.low, b.low),
+              close: b.close,
+              volume: cur.volume + b.volume,
+            });
+          }
+        }
+        return [...bucketMap.values()]
+          .sort((a, b) => a.start_time_us - b.start_time_us)
+          .slice(-limit);
       }
     }
 
@@ -624,6 +665,9 @@ export class MarketDataHub {
       'btcusdt@bookTicker',
       'paxgusdt@bookTicker',
       'eurusdt@bookTicker',
+      'btcusdt@kline_1s',
+      'paxgusdt@kline_1s',
+      'eurusdt@kline_1s',
     ].join('/');
     const url = `${BINANCE_WS_BASE}/stream?streams=${streams}`;
 
@@ -641,29 +685,102 @@ export class MarketDataHub {
         if (this.mode !== 'LIVE_PUBLIC') return;
         try {
           const msg = JSON.parse(String(event.data)) as {
-            data?: { s?: string; b?: string; a?: string };
+            stream?: string;
+            data?: {
+              e?: string;
+              s?: string;
+              b?: string;
+              a?: string;
+              k?: {
+                t?: number;
+                T?: number;
+                s?: string;
+                o?: string;
+                h?: string;
+                l?: string;
+                c?: string;
+                v?: string;
+              };
+            };
           };
-          const rawSym = msg.data?.s;
+          const d = msg.data;
+          if (!d) return;
+
+          // 1) Official Binance 1-second kline stream (exact exchange server timestamps -> spawns a fresh candle EVERY 1s!)
+          if (d.e === 'kline' && d.k) {
+            const rawSym = d.k.s ?? d.s;
+            if (!rawSym) return;
+            const mapped = reverseMap[rawSym];
+            if (!mapped) return;
+            const inst = this.instrumentsBySymbol.get(mapped);
+            if (!inst) return;
+
+            const kStartUs = Number(d.k.t) * 1000;
+            const o = Number(d.k.o);
+            const h = Number(d.k.h);
+            const l = Number(d.k.l);
+            const c = Number(d.k.c);
+            const v = Number(d.k.v);
+            if (!Number.isFinite(kStartUs) || !Number.isFinite(c) || c <= 0) return;
+
+            const prev = this.quotes.get(mapped);
+            const prevBid = prev?.bid ?? c;
+            const spreadPrice =
+              prev?.spread_price ?? roundTo(inst.default_spread_pips * inst.pip_size, inst.price_precision);
+            const bid = roundTo(c, inst.price_precision);
+            const ask = roundTo(c + spreadPrice, inst.price_precision);
+            const nextQuote: FxQuote = {
+              symbol: mapped,
+              bid,
+              ask,
+              mid: roundTo((bid + ask) / 2, inst.price_precision),
+              spread_price: spreadPrice,
+              spread_pips: roundTo(spreadPrice / inst.pip_size, 1),
+              change_pct_24h: prev?.change_pct_24h ?? 0,
+              high_24h: Math.max(prev?.high_24h ?? h, h),
+              low_24h: Math.min(prev?.low_24h ?? l, l),
+              timestamp_us: kStartUs,
+              source: 'LIVE_PUBLIC',
+            };
+            this.quotes.set(mapped, nextQuote);
+            this.applyExchangeKline1s(
+              mapped,
+              kStartUs,
+              roundTo(o, inst.price_precision),
+              roundTo(h, inst.price_precision),
+              roundTo(l, inst.price_precision),
+              bid,
+              Number.isFinite(v) ? v : 0,
+              spreadPrice,
+            );
+            this.onExternalLiveTick?.(mapped, prevBid, nextQuote);
+            return;
+          }
+
+          // 2) Live bookTicker stream for real-time Bid/Ask spread updates between 1s klines
+          const rawSym = d.s;
           if (!rawSym) return;
           const mapped = reverseMap[rawSym];
           if (!mapped) return;
           const inst = this.instrumentsBySymbol.get(mapped);
           if (!inst) return;
 
-          const bid = Number(msg.data?.b);
-          const ask = Number(msg.data?.a);
+          const bid = Number(d.b);
+          const ask = Number(d.a);
           if (!Number.isFinite(bid) || !Number.isFinite(ask) || bid <= 0 || ask < bid) return;
 
           const nowMs = Date.now();
           const lastMs = this.wsLastTickMs.get(mapped) ?? 0;
-          if (nowMs - lastMs < 450) return; // throttle to ~2 ticks/sec max per symbol
+          if (nowMs - lastMs < 350) return;
           this.wsLastTickMs.set(mapped, nowMs);
 
           const prev = this.quotes.get(mapped);
           const prevBid = prev?.bid ?? bid;
           const spreadPrice = roundTo(Math.max(inst.pip_size * 0.2, ask - bid), inst.price_precision);
           const spreadPips = roundTo(spreadPrice / inst.pip_size, 1);
-          const tsUs = nowMs * 1000;
+          const tsUs = prev?.timestamp_us && Math.abs(nowMs * 1000 - prev.timestamp_us) < 5_000_000
+            ? prev.timestamp_us
+            : nowMs * 1000;
 
           const nextQuote: FxQuote = {
             symbol: mapped,
@@ -679,7 +796,8 @@ export class MarketDataHub {
             source: 'LIVE_PUBLIC',
           };
           this.quotes.set(mapped, nextQuote);
-          this.applyTickToOpenBars(mapped, nextQuote.bid, spreadPrice, tsUs, false);
+          // Only update forming candle's high/low/close on bookTicker (never prematurely spawn new bar from skewed local clock)
+          this.applyTickToOpenBars(mapped, nextQuote.bid, spreadPrice, tsUs, false, false);
           this.onExternalLiveTick?.(mapped, prevBid, nextQuote);
         } catch {
           // ignore malformed ws frame
@@ -721,9 +839,56 @@ export class MarketDataHub {
   }
 
   /**
-   * Apply a real-time price tick to every active timeframe series for `symbol`,
-   * smoothly animating the live forming candle (wicks + body) and rolling over to a new bar
-   * once its candle period completes.
+   * Apply an official Binance 1-second kline (with exact exchange server timestamp `kStartUs`)
+   * across every active cached timeframe for `symbol` (1s rolls over every 1s, 5s every 5s, etc.).
+   */
+  private applyExchangeKline1s(
+    symbol: string,
+    kStartUs: number,
+    open: number,
+    high: number,
+    low: number,
+    close: number,
+    volume: number,
+    spreadPrice: number,
+  ): void {
+    for (const [key, bars] of this.barStore.entries()) {
+      if (!key.startsWith(`${symbol}:`) || bars.length === 0) continue;
+      const tf = key.slice(symbol.length + 1) as TimeframeKey;
+      const intervalUs = TIMEFRAME_US[tf] ?? TIMEFRAME_US['1h'];
+      const bucketStart = Math.floor(kStartUs / intervalUs) * intervalUs;
+      const last = bars[bars.length - 1];
+
+      if (bucketStart > last.start_time_us) {
+        const fresh: ReplayOhlcBar = {
+          symbol,
+          timeframe: tf,
+          start_time_us: bucketStart,
+          timestamp_us: bucketStart + intervalUs,
+          open: tf === '1s' ? open : last.close,
+          high: tf === '1s' ? high : Math.max(last.close, high),
+          low: tf === '1s' ? low : Math.min(last.close, low),
+          close,
+          volume,
+          spread_price: spreadPrice,
+        };
+        bars.push(fresh);
+        if (bars.length > 600) bars.shift();
+      } else if (bucketStart === last.start_time_us) {
+        bars[bars.length - 1] = {
+          ...last,
+          high: tf === '1s' ? high : Math.max(last.high, high),
+          low: tf === '1s' ? low : Math.min(last.low, low),
+          close,
+          volume: tf === '1s' ? volume : last.volume + volume,
+          spread_price: spreadPrice,
+        };
+      }
+    }
+  }
+
+  /**
+   * Apply a real-time price tick to every active timeframe series for `symbol`.
    */
   private applyTickToOpenBars(
     symbol: string,
@@ -731,6 +896,7 @@ export class MarketDataHub {
     spreadPrice: number,
     timestampUs: number,
     forceNewBar: boolean,
+    allowRollover = true,
   ): ReplayOhlcBar | null {
     const inst = this.instrumentsBySymbol.get(symbol);
     if (!inst) return null;
@@ -742,7 +908,7 @@ export class MarketDataHub {
       const intervalUs = TIMEFRAME_US[tf] ?? TIMEFRAME_US['1h'];
       const last = bars[bars.length - 1];
 
-      if (forceNewBar || timestampUs >= last.timestamp_us) {
+      if (forceNewBar || (allowRollover && timestampUs >= last.timestamp_us)) {
         const nextStart = forceNewBar ? last.timestamp_us : Math.floor(timestampUs / intervalUs) * intervalUs;
         const alignedStart = nextStart <= last.start_time_us ? last.timestamp_us : nextStart;
         const fresh: ReplayOhlcBar = {

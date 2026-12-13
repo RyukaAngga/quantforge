@@ -147,7 +147,7 @@ export function ChartDrawingOverlay({
       const lastIdx = barTimesSec.length - 1
       const lastTime = barTimesSec[lastIdx]
       const firstTime = barTimesSec[0]
-      const step = Math.max(60, intervalSec)
+      const step = Math.max(1, intervalSec)
 
       let logical: number
       if (timeSec >= lastTime) {
@@ -196,7 +196,7 @@ export function ChartDrawingOverlay({
       } else {
         const logical = ts.coordinateToLogical(x)
         const lastIdx = barTimesSec.length - 1
-        const step = Math.max(60, intervalSec)
+        const step = Math.max(1, intervalSec)
         if (typeof logical === "number" && Number.isFinite(logical) && lastIdx >= 0) {
           if (logical >= lastIdx) {
             time = Math.round(barTimesSec[lastIdx] + (logical - lastIdx) * step) as UTCTimestamp
@@ -253,7 +253,7 @@ export function ChartDrawingOverlay({
           stopPrice: b.stopPrice !== null ? Number((b.stopPrice + delta).toFixed(precision)) : null,
         }
       } else if (dragBox.handle === "width") {
-        if (pt.time > b.startTime + Math.max(60, intervalSec)) {
+        if (pt.time > b.startTime + Math.max(1, intervalSec)) {
           next = { ...b, endTime: pt.time }
         }
       }
@@ -293,7 +293,7 @@ export function ChartDrawingOverlay({
 
     if (activeTool === "long_box" || activeTool === "short_box") {
       const isLong = activeTool === "long_box"
-      const span = Math.max(60, intervalSec) * 16
+      const span = Math.max(1, intervalSec) * 16
       const slDist = 20 * pipSize
       const tpDist = 45 * pipSize
       const newBox: RiskRewardBox = {

@@ -44,7 +44,7 @@ export type TradingSessionName =
 
 export type FeedMode = 'OFFLINE_REPLAY' | 'LIVE_PUBLIC';
 
-export type TimeframeKey = '1m' | '5m' | '15m' | '1h' | '4h' | '1d';
+export type TimeframeKey = '1s' | '5s' | '15s' | '30s' | '1m' | '5m' | '15m' | '1h' | '4h' | '1d';
 
 export interface ForexDemoAccount {
   readonly account_id: string;

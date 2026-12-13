@@ -13,7 +13,7 @@ export type ForexOrderType =
   | "BUY_STOP"
   | "SELL_STOP"
 export type FeedMode = "OFFLINE_REPLAY" | "LIVE_PUBLIC"
-export type TimeframeKey = "1m" | "5m" | "15m" | "1h" | "4h" | "1d"
+export type TimeframeKey = "1s" | "5s" | "15s" | "30s" | "1m" | "5m" | "15m" | "1h" | "4h" | "1d"
 export type TradingSessionName =
   | "SYDNEY"
   | "TOKYO"
