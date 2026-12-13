@@ -52,10 +52,10 @@ export function PositionsBottomDock({
   return (
     <section
       aria-label="Open Positions and Orders"
-      className="flex min-h-[210px] flex-1 flex-col bg-bn-bg text-[11px]"
+      className="flex h-full flex-col bg-[#131722] text-[11px]"
     >
       {/* Tab Strip */}
-      <div className="flex h-9 items-center justify-between border-b border-bn-line px-3 select-none">
+      <div className="flex h-9 shrink-0 items-center justify-between border-b border-white/[0.08] px-3 select-none">
         <div className="flex items-center gap-4 overflow-x-auto">
           {(
             [

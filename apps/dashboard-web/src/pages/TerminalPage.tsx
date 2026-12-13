@@ -189,8 +189,8 @@ export default function TerminalPage() {
       {/* Spacious Workspace Body: Full-Bleed Chart + Optional Collapsible Right Drawer + Slim 42px TradingView Rail */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* CENTER COLUMN: Dominant Full-Bleed Chart + Optional Collapsible Bottom Positions Strip */}
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <div className="flex min-h-0 flex-1 flex-col">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <ForexChartWorkspace
               instrument={activeInstrument}
               quote={activeQuote}
@@ -273,9 +273,9 @@ export default function TerminalPage() {
             </div>
           </div>
 
-          {/* Collapsible Bottom Positions Mini-Dock */}
+          {/* Collapsible Bottom Positions Mini-Dock (Clean z-20 dock — never overlapped by chart!) */}
           {showBottomDock && (
-            <div className="max-h-[260px] shrink-0 overflow-y-auto border-t border-bn-line bg-bn-bg">
+            <div className="z-20 h-[235px] shrink-0 overflow-y-auto border-t border-white/[0.08] bg-[#131722]">
               <PositionsBottomDock
                 instruments={instruments}
                 openPositions={openPositions}

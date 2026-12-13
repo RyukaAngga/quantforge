@@ -20,6 +20,7 @@ import {
   EyeOff,
   GitBranch,
   Minus,
+  PanelLeft,
   Pause,
   Play,
   SlidersHorizontal,
@@ -120,7 +121,7 @@ export function ForexChartWorkspace({
   onRemoveIndicator,
   onOpenIndicatorsModal,
   onOpenSymbolModal,
-  onOpenOrderTicket,
+  onOpenOrderTicket: _onOpenOrderTicket,
   openPositions,
   onDragPositionTpSl,
   onExecuteChartBox,
@@ -209,7 +210,7 @@ export function ForexChartWorkspace({
 
     const chart = createChart(el, {
       width: el.clientWidth,
-      height: Math.max(260, el.clientHeight),
+      height: Math.max(150, el.clientHeight),
       layout: {
         background: { type: ColorType.Solid, color: "#131722" },
         textColor: "#848e9c",
@@ -270,7 +271,7 @@ export function ForexChartWorkspace({
       if (!mainContainerRef.current || !chartRef.current) return
       chartRef.current.applyOptions({
         width: mainContainerRef.current.clientWidth,
-        height: Math.max(260, mainContainerRef.current.clientHeight),
+        height: Math.max(150, mainContainerRef.current.clientHeight),
       })
       setLayoutNonce((n) => n + 1)
     })
@@ -488,11 +489,23 @@ export function ForexChartWorkspace({
   return (
     <section
       aria-label="Full-Bleed Real-Time Forex Chart"
-      className="flex h-full min-h-0 flex-1 flex-col bg-[#131722]"
+      className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[#131722]"
     >
       {/* Slim Horizontally-Scrollable TradingView Top Chart Toolbar (Mobile-Friendly!) */}
-      <div className="flex flex-nowrap items-center justify-between gap-2 overflow-x-auto border-b border-bn-line bg-bn-bg px-2 py-1.5 select-none">
+      <div className="flex shrink-0 flex-nowrap items-center justify-between gap-2 overflow-x-auto border-b border-white/[0.08] bg-[#131722] px-2 py-1.5 select-none">
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          {/* Clean Toggle for Left Drawing Toolbar */}
+          <button
+            type="button"
+            onClick={() => setShowDrawingRail((v) => !v)}
+            className={cn(
+              "grid h-7 w-7 place-items-center rounded transition-colors",
+              showDrawingRail ? "bg-bn-card text-bn-yellow" : "text-bn-sub hover:bg-bn-card hover:text-bn-text",
+            )}
+            title={showDrawingRail ? "Sembunyikan toolbar gambar kiri" : "Tampilkan toolbar gambar kiri"}
+          >
+            <PanelLeft className="h-3.5 w-3.5" />
+          </button>
           {/* Symbol Selector Button -> Opens TradingView Symbol Search Modal (Image 5) */}
           <button
             type="button"
@@ -613,42 +626,44 @@ export function ForexChartWorkspace({
             {!streamPaused && <Pause className="h-3 w-3 opacity-70" />}
           </button>
 
-          {/* Stream Speed Selector */}
-          <div className="hidden items-center rounded bg-bn-card p-0.5 text-[10px] sm:flex">
-            {([1, 3, 10] as const).map((spd) => (
-              <button
-                key={spd}
-                type="button"
-                onClick={() => void onSetStreamPlayback({ speed: spd })}
-                className={cn(
-                  "rounded px-1.5 py-0.5 font-bold",
-                  streamSpeed === spd ? "bg-bn-card2 text-bn-yellow" : "text-bn-sub hover:text-bn-text",
-                )}
-              >
-                {spd}x
-              </button>
-            ))}
-          </div>
-
+          {/* Stream Speed Selector & +1 Bar (ONLY shown in SIM LOCAL / Offline Replay mode!) */}
           {isOfflineReplay && (
-            <button
-              type="button"
-              onClick={() => void onStepReplay(1)}
-              className="inline-flex h-7 items-center gap-1 rounded bg-bn-card px-2 font-medium text-bn-text hover:bg-bn-card2"
-              title="Lompat maju 1 bar penuh"
-            >
-              <StepForward className="h-3 w-3 text-bn-yellow" />
-              <span className="hidden sm:inline">+1 Bar</span>
-            </button>
+            <>
+              <div className="flex items-center rounded bg-bn-card p-0.5 text-[10px]">
+                {([1, 3, 10] as const).map((spd) => (
+                  <button
+                    key={spd}
+                    type="button"
+                    onClick={() => void onSetStreamPlayback({ speed: spd })}
+                    className={cn(
+                      "rounded px-1.5 py-0.5 font-bold",
+                      streamSpeed === spd ? "bg-bn-card2 text-bn-yellow" : "text-bn-sub hover:text-bn-text",
+                    )}
+                    title={`Kecepatan simulasi offline ${spd}x`}
+                  >
+                    {spd}x
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => void onStepReplay(1)}
+                className="inline-flex h-7 items-center gap-1 rounded bg-bn-card px-2 font-medium text-bn-text hover:bg-bn-card2"
+                title="Lompat maju 1 bar penuh"
+              >
+                <StepForward className="h-3 w-3 text-bn-yellow" />
+                <span className="hidden sm:inline">+1 Bar</span>
+              </button>
+            </>
           )}
         </div>
       </div>
 
       {/* Main Drawing Rail + Spacious Candlestick Canvas */}
-      <div className="relative flex min-h-0 flex-1">
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {/* Left Slim TradingView Drawing Toolbar (42px, collapsible) */}
         {showDrawingRail && (
-          <div className="flex w-[42px] shrink-0 flex-col items-center gap-1 border-r border-bn-line bg-bn-bg py-2 select-none">
+          <div className="flex w-[42px] shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-white/[0.08] bg-[#131722] py-2 select-none">
             {DRAWING_TOOLS.map((t) => {
               const Icon = t.icon
               const active = activeTool === t.id
@@ -699,9 +714,9 @@ export function ForexChartWorkspace({
         )}
 
         {/* Center Full-Bleed Chart Column */}
-        <div className="relative flex min-w-0 flex-1 flex-col">
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {/* Active Candlestick Canvas + Floating One-Click + Drawings + Clean TP/SL Zones */}
-          <div className="relative min-h-[260px] flex-1 bg-[#131722] sm:min-h-[420px]">
+          <div className="relative min-h-[150px] flex-1 overflow-hidden bg-[#131722]">
             <div ref={mainContainerRef} className="h-full w-full" />
 
             {/* Interactive Drawing & Clean Image-2 TP-SL Overlay */}
@@ -732,35 +747,35 @@ export function ForexChartWorkspace({
               layoutNonce={layoutNonce}
             />
 
-            {/* Floating Top-Left TradingView/MT5 One-Click SELL | Lot | BUY Widget (Image 2 & 6) */}
+            {/* Sleek Tight-Fit TradingView One-Click SELL | Lot | BUY Widget */}
             {quote && instrument && bidParts && askParts && (
-              <div className="pointer-events-auto absolute top-2.5 left-3 z-20 flex flex-col gap-1.5 select-none">
-                <div className="flex items-stretch overflow-hidden rounded border border-bn-line/90 bg-bn-bg/92 shadow-lg backdrop-blur-xs">
+              <div className="pointer-events-none absolute top-2.5 left-2.5 z-20 flex flex-col items-start gap-1.5 select-none">
+                <div className="pointer-events-auto inline-flex w-fit items-stretch overflow-hidden rounded-md border border-white/10 bg-[#131722]/95 shadow-lg backdrop-blur-xs">
                   <button
                     type="button"
                     onClick={() =>
                       void onOneClickOrder("SELL", Math.max(instrument.min_lot, Number(oneClickLot) || 0.1))
                     }
-                    className="flex flex-col items-start bg-[#f23645]/90 px-2.5 py-1 text-white transition-opacity hover:opacity-95"
-                    title="One-Click Paper Market SELL (Bid)"
+                    className="flex min-w-[78px] flex-col items-start justify-center border-r border-white/10 bg-[#f23645]/18 px-2.5 py-1 text-[#ff6b77] transition-colors hover:bg-[#f23645] hover:text-white active:scale-[0.98]"
+                    title="One-Click Paper Market SELL (Bid) tanpa TP/SL"
                   >
-                    <span className="text-[9px] font-bold tracking-wider uppercase opacity-90">SELL</span>
-                    <span className="tnum font-mono text-[12px] leading-none font-bold">
+                    <span className="text-[8.5px] font-bold tracking-wider uppercase opacity-80">SELL</span>
+                    <span className="tnum font-mono text-[11.5px] leading-tight font-bold">
                       {bidParts.main}
-                      <span className="text-[14px]">{bidParts.pip}</span>
-                      <sup className="text-[9px]">{bidParts.sub}</sup>
+                      <span className="text-[13px]">{bidParts.pip}</span>
+                      <sup className="text-[8.5px]">{bidParts.sub}</sup>
                     </span>
                   </button>
 
-                  <div className="flex flex-col items-center justify-center bg-[#14161b] px-1.5">
-                    <span className="tnum text-[9px] text-bn-sub">{quote.spread_pips.toFixed(1)}p</span>
+                  <div className="flex flex-col items-center justify-center bg-[#181c27] px-2 py-0.5">
+                    <span className="tnum text-[8.5px] text-bn-sub">{quote.spread_pips.toFixed(1)}p</span>
                     <input
                       type="text"
                       inputMode="decimal"
                       value={oneClickLot}
                       onChange={(e) => setOneClickLot(e.target.value)}
                       aria-label="Quick lot"
-                      className="tnum w-11 bg-transparent text-center font-mono text-[11px] font-bold text-bn-yellow focus:outline-none"
+                      className="tnum w-10 bg-transparent text-center font-mono text-[11px] font-bold text-bn-text focus:text-bn-yellow focus:outline-none"
                     />
                   </div>
 
@@ -769,31 +784,31 @@ export function ForexChartWorkspace({
                     onClick={() =>
                       void onOneClickOrder("BUY", Math.max(instrument.min_lot, Number(oneClickLot) || 0.1))
                     }
-                    className="flex flex-col items-end bg-[#2962ff]/95 px-2.5 py-1 text-white transition-opacity hover:opacity-95"
-                    title="One-Click Paper Market BUY (Ask)"
+                    className="flex min-w-[78px] flex-col items-end justify-center border-l border-white/10 bg-[#2962ff]/20 px-2.5 py-1 text-[#6ea8ff] transition-colors hover:bg-[#2962ff] hover:text-white active:scale-[0.98]"
+                    title="One-Click Paper Market BUY (Ask) tanpa TP/SL"
                   >
-                    <span className="text-[9px] font-bold tracking-wider uppercase opacity-90">BUY</span>
-                    <span className="tnum font-mono text-[12px] leading-none font-bold">
+                    <span className="text-[8.5px] font-bold tracking-wider uppercase opacity-80">BUY</span>
+                    <span className="tnum font-mono text-[11.5px] leading-tight font-bold">
                       {askParts.main}
-                      <span className="text-[14px]">{askParts.pip}</span>
-                      <sup className="text-[9px]">{askParts.sub}</sup>
+                      <span className="text-[13px]">{askParts.pip}</span>
+                      <sup className="text-[8.5px]">{askParts.sub}</sup>
                     </span>
                   </button>
                 </div>
 
-                {/* Compact Active Indicator Chips (hover to hide/remove) */}
+                {/* Compact Active Indicator Chips */}
                 {activeIndicators.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                  <div className="pointer-events-auto flex flex-wrap items-center gap-1 text-[10px]">
                     {activeIndicators.map((ind) => (
                       <span
                         key={ind.id}
                         className={cn(
-                          "inline-flex items-center gap-1 rounded bg-bn-bg/80 px-1.5 py-0.5 backdrop-blur-xs",
-                          !ind.visible && "opacity-45",
+                          "inline-flex items-center gap-1 rounded bg-[#131722]/75 px-1.5 py-0.5 backdrop-blur-xs",
+                          !ind.visible && "opacity-40",
                         )}
                       >
                         <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: ind.color }} />
-                        <span className="text-bn-text/90">{ind.label}</span>
+                        <span className="text-bn-text/85">{ind.label}</span>
                         <button
                           type="button"
                           onClick={() => onToggleIndicatorVisibility(ind.id)}
@@ -823,39 +838,6 @@ export function ForexChartWorkspace({
                   : `${DRAWING_TOOLS.find((t) => t.id === activeTool)?.label} · Esc batal`}
               </div>
             )}
-
-            {/* MT5-Style Floating Bottom Quick Action Bar (Compact & Phone-Safe) */}
-            <div className="pointer-events-auto absolute bottom-2 left-1/2 z-20 flex max-w-[96%] -translate-x-1/2 items-center gap-1 overflow-x-auto rounded-full border border-bn-line bg-[#14161b]/95 px-2 py-1 text-[10.5px] whitespace-nowrap shadow-2xl backdrop-blur-xs select-none sm:bottom-3 sm:gap-1.5 sm:px-2.5 sm:py-1.5 sm:text-[11px]">
-              <button
-                type="button"
-                onClick={() => setShowDrawingRail((v) => !v)}
-                className="rounded-full bg-bn-card px-2.5 py-1 text-bn-sub hover:text-bn-text"
-                title="Tampilkan / sembunyikan toolbar gambar kiri"
-              >
-                {showDrawingRail ? "Hide Tools" : "Draw Tools"}
-              </button>
-              <button
-                type="button"
-                onClick={() => spawnQuickBox("BUY")}
-                className="rounded-full bg-[#089981]/25 px-2.5 py-1 font-bold text-[#22ab94] hover:bg-[#089981] hover:text-white"
-              >
-                + Long TP/SL
-              </button>
-              <button
-                type="button"
-                onClick={() => spawnQuickBox("SELL")}
-                className="rounded-full bg-[#f23645]/25 px-2.5 py-1 font-bold text-[#f87171] hover:bg-[#f23645] hover:text-white"
-              >
-                + Short TP/SL
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenOrderTicket()}
-                className="rounded-full bg-[#2962ff] px-3 py-1 font-bold text-white hover:opacity-90"
-              >
-                Order Ticket →
-              </button>
-            </div>
           </div>
 
           {/* Synchronized Oscillator Sub-Panes (RSI, MACD, ATR, etc.) */}

@@ -20,13 +20,8 @@ import type { OpenPositionLiveView } from "@/lib/fxTypes"
 import { cn } from "@/lib/utils"
 
 /**
- * Dedicated spacious Positions & Bulk Operations Page (/positions)
- * Modeled directly on Reference Image 4 (MT5 Trade tab) + Pro Bulk Operations bar:
- * - Giant Live Floating PnL header & clean MT5 vertical account telemetry (Balance, Equity, Margin, Free Margin, Margin Level %)
- * - Dedicated Bulk Operations toolbar (Close All, Close Profitable, Close Losing, Set All BEP, Cancel All Pending, + multi-select checkboxes)
- * - Spacious Open Positions rows with live Entry -> Current, SL/TP inline edit modal, BEP, 1/2 Partial Close, Jump to Chart, Close
- * - Pending Orders section with instant Cancel
- * - "+ New Order" opens the clean MT5 Order Modal (Reference Image 3)
+ * Ultra-Clean Minimalist Positions & Bulk Operations Page (/positions)
+ * Flat #131722 canvas separated solely by crisp hairline dividers (zero clunky card borders!).
  */
 export default function PositionsPage() {
   const {
@@ -63,7 +58,6 @@ export default function PositionsPage() {
     instruments.find((i) => i.symbol === activeSymbol) ?? instruments[0] ?? null
   const activeQuote = activeInstrument ? quotes[activeInstrument.symbol] ?? null : null
 
-  // Prune stale selected IDs whenever openPositions changes
   React.useEffect(() => {
     const valid = new Set(openPositions.map((p) => p.position_id))
     setSelectedIds((prev) => {
@@ -123,86 +117,87 @@ export default function PositionsPage() {
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-[1280px] flex-1 flex-col gap-5 px-4 py-5 lg:px-6">
-      {/* Top MT5-Style Portfolio Header: Giant Live Floating PnL + "+ New Order" */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-bn-line bg-[#14161b] px-5 py-4">
-        <div>
-          <div className="text-[11px] font-semibold tracking-wider text-bn-sub uppercase">
-            Live Floating P/L — {acct?.label ?? "Demo Paper Account"}
+    <div className="flex flex-1 flex-col bg-[#131722] text-bn-text">
+      {/* Top Hairline Header Band: Live Floating P/L + Clean Actions */}
+      <div className="border-b border-white/[0.08] px-4 py-4 sm:px-6">
+        <div className="mx-auto flex max-w-[1360px] flex-wrap items-center justify-between gap-4">
+          <div>
+            <div className="text-[11px] font-medium tracking-wider text-bn-sub uppercase">
+              Floating P/L · {acct?.label ?? "Demo Paper Account"} · 1:{acct?.leverage ?? 100}
+            </div>
+            <div
+              className={cn(
+                "tnum mt-0.5 font-mono text-[28px] leading-tight font-bold sm:text-[34px]",
+                totalFloating > 0
+                  ? "text-[#22ab94]"
+                  : totalFloating < 0
+                    ? "text-[#f23645]"
+                    : "text-bn-text",
+              )}
+            >
+              {totalFloating >= 0 ? "+" : "-"}$
+              {Math.abs(totalFloating).toLocaleString("en-US", {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}{" "}
+              <span className="text-[14px] font-medium text-bn-sub">USD</span>
+            </div>
           </div>
-          <div
-            className={cn(
-              "tnum mt-0.5 font-mono text-[28px] leading-tight font-bold sm:text-[34px]",
-              totalFloating > 0
-                ? "text-[#22ab94]"
-                : totalFloating < 0
-                  ? "text-[#f23645]"
-                  : "text-bn-text",
-            )}
-          >
-            {totalFloating >= 0 ? "+" : "-"}$
-            {Math.abs(totalFloating).toLocaleString("en-US", {
-              minimumFractionDigits: 2,
-              maximumFractionDigits: 2,
-            })}{" "}
-            <span className="text-[15px] font-semibold opacity-75">USD</span>
-          </div>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => navigate("/terminal")}
-            className="inline-flex h-9 items-center gap-1.5 rounded border border-bn-line bg-bn-card px-3.5 text-[12px] font-semibold text-bn-text hover:bg-bn-card2"
-          >
-            <CandlestickChart className="h-4 w-4 text-bn-yellow" />
-            <span>Kembali ke Chart</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setOrderModalOpen(true)}
-            className="inline-flex h-9 items-center gap-1.5 rounded bg-[#2962ff] px-4 text-[12.5px] font-bold text-white shadow-md hover:opacity-95"
-          >
-            <Plus className="h-4 w-4" />
-            <span>New Order</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => navigate("/terminal")}
+              className="inline-flex h-8 items-center gap-1.5 rounded px-3 text-[12px] font-medium text-bn-sub transition-colors hover:bg-white/[0.06] hover:text-bn-text"
+            >
+              <CandlestickChart className="h-4 w-4 text-bn-yellow" />
+              <span>Chart</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setOrderModalOpen(true)}
+              className="inline-flex h-8 items-center gap-1.5 rounded bg-[#2962ff] px-3.5 text-[12px] font-semibold text-white transition-opacity hover:opacity-90"
+            >
+              <Plus className="h-4 w-4" />
+              <span>New Order</span>
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Margin Call Alert Banner if triggered */}
+      {/* Margin Call Alert Strip */}
       {acct?.margin_call_active && (
-        <div className="flex items-center gap-2.5 rounded-lg border border-bn-red/60 bg-bn-red/10 px-4 py-3 text-[12.5px] text-bn-red">
-          <AlertTriangle className="h-4 w-4 shrink-0" />
-          <span>
-            <strong>MARGIN CALL WARNING:</strong> Margin Level saat ini{" "}
-            <strong className="tnum">{acct.margin_level_pct?.toFixed(1)}%</strong> (batas Margin
-            Call 100%, Stop-Out 50%). Tutup sebagian posisi atau kurangi risiko segera.
-          </span>
+        <div className="border-b border-[#f23645]/30 bg-[#f23645]/10 px-4 py-2.5 text-[12px] text-[#ff6b77] sm:px-6">
+          <div className="mx-auto flex max-w-[1360px] items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>
+              <strong>MARGIN CALL:</strong> Margin Level{" "}
+              <strong className="tnum">{acct.margin_level_pct?.toFixed(1)}%</strong> (batas Margin
+              Call 100%, Stop-Out 50%).
+            </span>
+          </div>
         </div>
       )}
 
-      {/* Main 2-Column Spacious Grid: Left Account Summary + Bulk Controls, Right Positions & Pending Orders */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[330px_minmax(0,1fr)]">
-        {/* LEFT: Clean MT5 Account Telemetry Card (Image 4 style) + Bulk Operations */}
-        <aside className="flex flex-col gap-4">
-          <section className="rounded-lg border border-bn-line bg-[#14161b] p-4">
-            <div className="mb-3 flex items-center justify-between border-b border-bn-line pb-2.5">
-              <h2 className="text-[13px] font-bold text-bn-text">Account Summary</h2>
-              <span className="rounded bg-bn-card px-2 py-0.5 font-mono text-[10.5px] font-semibold text-bn-yellow">
-                1:{acct?.leverage ?? 100}
-              </span>
-            </div>
-
-            <dl className="space-y-2.5 text-[13px] tnum">
+      {/* Main Hairline-Divided 2-Column Layout (Zero Heavy Box Borders!) */}
+      <div className="mx-auto grid w-full max-w-[1360px] flex-1 grid-cols-1 lg:grid-cols-[300px_minmax(0,1fr)] lg:divide-x lg:divide-white/[0.08]">
+        {/* LEFT COLUMN: Clean Hairline Account Summary + Flat Bulk Actions */}
+        <aside className="flex flex-col divide-y divide-white/[0.08] px-4 py-4 sm:px-6 lg:px-5">
+          {/* Account Metrics (Exact MT5 Clean Vertical Lines) */}
+          <section className="pb-5">
+            <h2 className="mb-3 text-[11px] font-semibold tracking-wider text-bn-sub uppercase">
+              Account Summary
+            </h2>
+            <dl className="divide-y divide-white/[0.05] text-[12.5px] tnum">
               <SummaryRow
-                label="Balance:"
+                label="Balance"
                 value={`$${(acct?.balance_usd ?? 0).toLocaleString("en-US", {
                   minimumFractionDigits: 2,
                   maximumFractionDigits: 2,
                 })}`}
               />
               <SummaryRow
-                label="Equity:"
+                label="Equity"
                 value={`$${(acct?.equity_usd ?? 0).toLocaleString("en-US", {
                   minimumFractionDigits: 2,
                   maximumFractionDigits: 2,
@@ -210,21 +205,21 @@ export default function PositionsPage() {
                 tone={totalFloating >= 0 ? "green" : "red"}
               />
               <SummaryRow
-                label="Margin:"
+                label="Margin"
                 value={`$${(acct?.used_margin_usd ?? 0).toLocaleString("en-US", {
                   minimumFractionDigits: 2,
                   maximumFractionDigits: 2,
                 })}`}
               />
               <SummaryRow
-                label="Free Margin:"
+                label="Free Margin"
                 value={`$${(acct?.free_margin_usd ?? 0).toLocaleString("en-US", {
                   minimumFractionDigits: 2,
                   maximumFractionDigits: 2,
                 })}`}
               />
               <SummaryRow
-                label="Margin Level (%):"
+                label="Margin Level"
                 value={
                   acct?.margin_level_pct === null || acct?.margin_level_pct === undefined
                     ? "∞"
@@ -240,137 +235,98 @@ export default function PositionsPage() {
                       : "green"
                 }
               />
-              <div className="my-1 border-t border-bn-line/60 pt-2">
-                <SummaryRow
-                  label="Accrued Swap:"
-                  value={`${(acct?.accrued_swap_usd ?? 0) >= 0 ? "+" : "-"}$${Math.abs(
-                    acct?.accrued_swap_usd ?? 0,
-                  ).toFixed(2)}`}
-                  tone={(acct?.accrued_swap_usd ?? 0) < 0 ? "red" : "muted"}
-                />
-                <SummaryRow
-                  label="Open / Pending:"
-                  value={`${openPositions.length} open · ${pendingOrders.length} pending`}
-                  tone="muted"
-                />
-              </div>
+              <SummaryRow
+                label="Accrued Swap"
+                value={`${(acct?.accrued_swap_usd ?? 0) >= 0 ? "+" : "-"}$${Math.abs(
+                  acct?.accrued_swap_usd ?? 0,
+                ).toFixed(2)}`}
+                tone={(acct?.accrued_swap_usd ?? 0) < 0 ? "red" : "muted"}
+              />
             </dl>
           </section>
 
-          {/* Dedicated Bulk Operations Panel */}
-          <section className="rounded-lg border border-bn-line bg-[#14161b] p-4">
-            <div className="mb-3 flex items-center justify-between border-b border-bn-line pb-2.5">
-              <h2 className="text-[13px] font-bold text-bn-text">Bulk Operations</h2>
-              <span className="text-[10.5px] text-bn-sub">1-Klik Masal</span>
+          {/* Flat Hairline Bulk Operations */}
+          <section className="pt-5">
+            <div className="mb-2.5 flex items-center justify-between">
+              <h2 className="text-[11px] font-semibold tracking-wider text-bn-sub uppercase">
+                Bulk Operations
+              </h2>
+              <span className="text-[10.5px] text-bn-sub/70">1-Klik Masal</span>
             </div>
 
-            <div className="grid grid-cols-1 gap-2 text-[12px]">
-              {selectedIds.size > 0 && (
-                <div className="mb-1 space-y-1.5 rounded border border-bn-yellow/40 bg-bn-yellow/10 p-2.5">
-                  <div className="text-[11px] font-semibold text-bn-yellow">
-                    {selectedIds.size} posisi dipilih:
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      disabled={busyBulk}
-                      onClick={() => void runBulk("CLOSE_SELECTED", [...selectedIds])}
-                      className="rounded bg-[#f23645] px-2.5 py-1.5 text-[11.5px] font-bold text-white hover:opacity-90 disabled:opacity-45"
-                    >
-                      Close Selected ({selectedIds.size})
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busyBulk}
-                      onClick={() => void runBulk("SET_ALL_BEP", [...selectedIds])}
-                      className="rounded border border-bn-yellow/60 bg-bn-card px-2.5 py-1.5 text-[11.5px] font-bold text-bn-yellow hover:bg-bn-card2 disabled:opacity-45"
-                    >
-                      Set BEP ({selectedIds.size})
-                    </button>
-                  </div>
+            {selectedIds.size > 0 && (
+              <div className="mb-3 flex items-center justify-between gap-2 border-b border-bn-yellow/30 pb-3">
+                <span className="text-[11.5px] font-semibold text-bn-yellow">
+                  {selectedIds.size} dipilih
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={busyBulk}
+                    onClick={() => void runBulk("SET_ALL_BEP", [...selectedIds])}
+                    className="rounded bg-bn-yellow/15 px-2.5 py-1 text-[11px] font-semibold text-bn-yellow hover:bg-bn-yellow/25 disabled:opacity-40"
+                  >
+                    BEP
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyBulk}
+                    onClick={() => void runBulk("CLOSE_SELECTED", [...selectedIds])}
+                    className="rounded bg-[#f23645] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-40"
+                  >
+                    Close ({selectedIds.size})
+                  </button>
                 </div>
-              )}
+              </div>
+            )}
 
-              <button
-                type="button"
+            <div className="divide-y divide-white/[0.05] text-[12px]">
+              <BulkActionRow
+                label="Close All Positions"
+                count={openPositions.length}
+                tone="red"
                 disabled={busyBulk || openPositions.length === 0}
                 onClick={() => void runBulk("CLOSE_ALL")}
-                className="flex items-center justify-between rounded border border-[#f23645]/50 bg-[#f23645]/12 px-3 py-2 font-semibold text-[#f87171] hover:bg-[#f23645]/20 disabled:opacity-40"
-              >
-                <span>Close All Positions</span>
-                <span className="tnum rounded bg-[#f23645]/20 px-1.5 py-0.5 text-[10.5px]">
-                  {openPositions.length}
-                </span>
-              </button>
-
-              <button
-                type="button"
+              />
+              <BulkActionRow
+                icon={<TrendingUp className="h-3.5 w-3.5 text-[#22ab94]" />}
+                label="Close All Profitable"
+                count={profitableCount}
+                tone="green"
                 disabled={busyBulk || profitableCount === 0}
                 onClick={() => void runBulk("CLOSE_PROFITABLE")}
-                className="flex items-center justify-between rounded border border-[#089981]/50 bg-[#089981]/12 px-3 py-2 font-semibold text-[#22ab94] hover:bg-[#089981]/20 disabled:opacity-40"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <TrendingUp className="h-3.5 w-3.5" />
-                  Close All Profitable
-                </span>
-                <span className="tnum rounded bg-[#089981]/20 px-1.5 py-0.5 text-[10.5px]">
-                  {profitableCount}
-                </span>
-              </button>
-
-              <button
-                type="button"
+              />
+              <BulkActionRow
+                icon={<TrendingDown className="h-3.5 w-3.5 text-[#f23645]" />}
+                label="Close All Losing"
+                count={losingCount}
                 disabled={busyBulk || losingCount === 0}
                 onClick={() => void runBulk("CLOSE_LOSING")}
-                className="flex items-center justify-between rounded border border-bn-line bg-bn-card px-3 py-2 font-semibold text-bn-text hover:bg-bn-card2 disabled:opacity-40"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <TrendingDown className="h-3.5 w-3.5 text-[#f23645]" />
-                  Close All Losing
-                </span>
-                <span className="tnum rounded bg-bn-bg px-1.5 py-0.5 text-[10.5px] text-bn-sub">
-                  {losingCount}
-                </span>
-              </button>
-
-              <button
-                type="button"
+              />
+              <BulkActionRow
+                icon={<ShieldCheck className="h-3.5 w-3.5 text-bn-yellow" />}
+                label="Set All Profitable → BEP"
+                count={profitableCount}
+                tone="yellow"
                 disabled={busyBulk || profitableCount === 0}
                 onClick={() => void runBulk("SET_ALL_BEP")}
-                className="flex items-center justify-between rounded border border-bn-yellow/40 bg-bn-yellow/10 px-3 py-2 font-semibold text-bn-yellow hover:bg-bn-yellow/15 disabled:opacity-40"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                  Set All Profitable → BEP
-                </span>
-                <span className="tnum rounded bg-bn-yellow/20 px-1.5 py-0.5 text-[10.5px]">
-                  {profitableCount}
-                </span>
-              </button>
-
-              <button
-                type="button"
+              />
+              <BulkActionRow
+                icon={<XCircle className="h-3.5 w-3.5 text-bn-sub" />}
+                label="Cancel All Pending"
+                count={pendingOrders.length}
                 disabled={busyBulk || pendingOrders.length === 0}
                 onClick={() => void cancelAllPendingOrders()}
-                className="flex items-center justify-between rounded border border-bn-line bg-bn-card px-3 py-2 font-semibold text-bn-sub hover:bg-bn-card2 hover:text-bn-text disabled:opacity-40"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <XCircle className="h-3.5 w-3.5" />
-                  Cancel All Pending Orders
-                </span>
-                <span className="tnum rounded bg-bn-bg px-1.5 py-0.5 text-[10.5px]">
-                  {pendingOrders.length}
-                </span>
-              </button>
+              />
             </div>
           </section>
         </aside>
 
-        {/* RIGHT: Spacious Open Positions + Pending Orders (Image 4 list layout) */}
-        <div className="flex flex-col gap-5">
-          {/* Open Positions Card */}
-          <section className="overflow-hidden rounded-lg border border-bn-line bg-[#14161b]">
-            <div className="flex items-center justify-between border-b border-bn-line px-4 py-3">
+        {/* RIGHT COLUMN: Hairline Open Positions + Pending Orders */}
+        <div className="flex flex-col divide-y divide-white/[0.08]">
+          {/* Open Positions Section */}
+          <section className="px-4 py-4 sm:px-6">
+            <div className="mb-2 flex items-center justify-between border-b border-white/[0.08] pb-2.5">
               <div className="flex items-center gap-2.5">
                 {openPositions.length > 0 && (
                   <button
@@ -386,44 +342,25 @@ export default function PositionsPage() {
                     )}
                   </button>
                 )}
-                <h2 className="text-[14px] font-bold text-bn-text">
+                <h2 className="text-[13px] font-bold tracking-wide text-bn-text uppercase">
                   Positions ({openPositions.length})
                 </h2>
               </div>
-              <span className="text-[11px] text-bn-sub">
-                Harga & Floating P/L update live per tick
-              </span>
+              <span className="text-[11px] text-bn-sub">Live mark-to-market</span>
             </div>
 
             {openPositions.length === 0 ? (
-              <div className="flex flex-col items-center justify-center gap-3 px-6 py-14 text-center">
-                <p className="text-[13.5px] font-semibold text-bn-text">
-                  Belum ada posisi terbuka saat ini
+              <div className="flex flex-col items-center justify-center gap-2.5 py-14 text-center">
+                <p className="text-[13px] font-semibold text-bn-text">
+                  Belum ada posisi terbuka
                 </p>
-                <p className="max-w-md text-[12px] text-bn-sub">
-                  Anda bisa langsung tekan <strong>+ New Order</strong> di atas, atau kembali ke
-                  halaman <strong>Chart</strong> untuk menggambar kotak Long/Short TP-SL lalu klik
-                  eksekusi.
+                <p className="max-w-sm text-[12px] text-bn-sub">
+                  Tekan <strong>+ New Order</strong> di atas atau buka <strong>Chart</strong> untuk
+                  entry posisi paper secara langsung.
                 </p>
-                <div className="flex items-center gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setOrderModalOpen(true)}
-                    className="rounded bg-[#2962ff] px-4 py-2 text-[12px] font-bold text-white hover:opacity-95"
-                  >
-                    + Buat Order Baru
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => navigate("/terminal")}
-                    className="rounded border border-bn-line bg-bn-card px-4 py-2 text-[12px] font-semibold text-bn-text hover:bg-bn-card2"
-                  >
-                    Buka Chart Interaktif
-                  </button>
-                </div>
               </div>
             ) : (
-              <div className="divide-y divide-bn-line/70">
+              <div className="divide-y divide-white/[0.06]">
                 {openPositions.map((pos) => {
                   const inst = instMap.get(pos.symbol)
                   const prec = inst?.price_precision ?? 5
@@ -436,11 +373,10 @@ export default function PositionsPage() {
                     <div
                       key={pos.position_id}
                       className={cn(
-                        "flex flex-col gap-3 px-4 py-3.5 transition-colors hover:bg-bn-card/40 sm:flex-row sm:items-center sm:justify-between",
-                        checked && "bg-bn-yellow/5",
+                        "flex flex-col gap-2.5 py-3 transition-colors hover:bg-white/[0.025] sm:flex-row sm:items-center sm:justify-between",
+                        checked && "bg-bn-yellow/[0.04]",
                       )}
                     >
-                      {/* Left: Checkbox + Pair + Side/Lot + Open -> Mark + SL/TP */}
                       <div className="flex items-start gap-3">
                         <button
                           type="button"
@@ -460,47 +396,42 @@ export default function PositionsPage() {
                             <span className="text-[14px] font-bold text-bn-text">{pos.symbol}</span>
                             <span
                               className={cn(
-                                "rounded px-1.5 py-0.5 text-[11px] font-bold uppercase",
-                                pos.side === "BUY"
-                                  ? "bg-[#2962ff]/20 text-[#5b9aff]"
-                                  : "bg-[#f23645]/20 text-[#f87171]",
+                                "text-[11.5px] font-bold lowercase",
+                                pos.side === "BUY" ? "text-[#5b9aff]" : "text-[#ff6b77]",
                               )}
                             >
-                              {pos.side.toLowerCase()} {pos.lot_size.toFixed(2)}
+                              {pos.side} {pos.lot_size.toFixed(2)}
                             </span>
                             {pos.accrued_swap_usd !== 0 && (
                               <span className="tnum text-[10.5px] text-bn-sub">
-                                Swap: {pos.accrued_swap_usd >= 0 ? "+" : "-"}$
+                                swap {pos.accrued_swap_usd >= 0 ? "+" : "-"}$
                                 {Math.abs(pos.accrued_swap_usd).toFixed(2)}
                               </span>
                             )}
                           </div>
 
-                          <div className="tnum mt-1 flex items-center gap-1.5 font-mono text-[12.5px] text-bn-sub">
+                          <div className="tnum mt-0.5 flex items-center gap-1.5 font-mono text-[12px] text-bn-sub">
                             <span>{pos.open_price.toFixed(prec)}</span>
-                            <ArrowRight className="h-3 w-3 opacity-60" />
-                            <span className="font-semibold text-bn-text">
-                              {pos.mark_price.toFixed(prec)}
-                            </span>
+                            <ArrowRight className="h-3 w-3 opacity-50" />
+                            <span className="text-bn-text">{pos.mark_price.toFixed(prec)}</span>
                           </div>
 
-                          <div className="tnum mt-1 flex flex-wrap items-center gap-3 font-mono text-[11px]">
-                            <span className="text-[#f87171]">
-                              SL: {pos.sl_price !== null ? pos.sl_price.toFixed(prec) : "—"}
+                          <div className="tnum mt-0.5 flex flex-wrap items-center gap-3 font-mono text-[10.5px]">
+                            <span className="text-[#f87171]/85">
+                              SL {pos.sl_price !== null ? pos.sl_price.toFixed(prec) : "—"}
                             </span>
-                            <span className="text-[#22ab94]">
-                              TP: {pos.tp_price !== null ? pos.tp_price.toFixed(prec) : "—"}
+                            <span className="text-[#22ab94]/85">
+                              TP {pos.tp_price !== null ? pos.tp_price.toFixed(prec) : "—"}
                             </span>
                           </div>
                         </div>
                       </div>
 
-                      {/* Right: Big Live PnL + Action Pills */}
-                      <div className="flex flex-col items-end gap-2">
-                        <div className="text-right tnum">
+                      <div className="flex items-center justify-between gap-4 sm:flex-col sm:items-end sm:gap-1.5">
+                        <div className="text-left sm:text-right tnum">
                           <div
                             className={cn(
-                              "font-mono text-[17px] leading-none font-bold",
+                              "font-mono text-[16px] leading-none font-bold",
                               isProfit ? "text-[#22ab94]" : "text-[#f23645]",
                             )}
                           >
@@ -508,8 +439,8 @@ export default function PositionsPage() {
                           </div>
                           <div
                             className={cn(
-                              "mt-0.5 font-mono text-[11px]",
-                              isProfit ? "text-[#22ab94]/80" : "text-[#f23645]/80",
+                              "mt-0.5 font-mono text-[10.5px]",
+                              isProfit ? "text-[#22ab94]/75" : "text-[#f23645]/75",
                             )}
                           >
                             {pos.floating_pips >= 0 ? "+" : ""}
@@ -517,11 +448,11 @@ export default function PositionsPage() {
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center justify-end gap-1.5 text-[11px]">
+                        <div className="flex flex-wrap items-center gap-1 text-[11px]">
                           <button
                             type="button"
                             onClick={() => openEditModal(pos)}
-                            className="inline-flex items-center gap-1 rounded border border-bn-line bg-bn-card px-2 py-1 font-medium text-bn-text hover:bg-bn-card2"
+                            className="inline-flex items-center gap-1 rounded px-2 py-1 text-bn-sub hover:bg-white/[0.06] hover:text-bn-text"
                             title="Ubah Stop Loss / Take Profit"
                           >
                             <SlidersHorizontal className="h-3 w-3" />
@@ -530,8 +461,8 @@ export default function PositionsPage() {
                           <button
                             type="button"
                             onClick={() => void setBreakEven(pos.position_id)}
-                            className="rounded border border-bn-yellow/40 bg-bn-yellow/10 px-2 py-1 font-semibold text-bn-yellow hover:bg-bn-yellow/20"
-                            title="Pindahkan Stop Loss ke Break-Even"
+                            className="rounded px-2 py-1 font-semibold text-bn-yellow hover:bg-bn-yellow/15"
+                            title="Pindahkan SL ke Break-Even"
                           >
                             BEP
                           </button>
@@ -539,10 +470,10 @@ export default function PositionsPage() {
                             <button
                               type="button"
                               onClick={() => void partialClosePosition(pos.position_id, halfLot)}
-                              className="rounded border border-bn-line bg-bn-card px-2 py-1 font-medium text-bn-text hover:bg-bn-card2"
+                              className="rounded px-2 py-1 text-bn-sub hover:bg-white/[0.06] hover:text-bn-text"
                               title={`Tutup separuh (${halfLot.toFixed(2)} lot)`}
                             >
-                              ½ Close
+                              ½
                             </button>
                           )}
                           <button
@@ -551,15 +482,14 @@ export default function PositionsPage() {
                               selectSymbol(pos.symbol)
                               navigate("/terminal")
                             }}
-                            className="rounded border border-bn-line bg-bn-card px-2 py-1 font-medium text-bn-sub hover:bg-bn-card2 hover:text-bn-text"
-                            title="Lihat posisi ini di Chart"
+                            className="rounded px-2 py-1 text-bn-sub hover:bg-white/[0.06] hover:text-bn-text"
                           >
                             Chart
                           </button>
                           <button
                             type="button"
                             onClick={() => void closePosition(pos.position_id)}
-                            className="rounded bg-[#f23645] px-2.5 py-1 font-bold text-white hover:opacity-90"
+                            className="rounded bg-[#f23645]/20 px-2.5 py-1 font-semibold text-[#ff6b77] hover:bg-[#f23645] hover:text-white"
                           >
                             Close
                           </button>
@@ -572,17 +502,17 @@ export default function PositionsPage() {
             )}
           </section>
 
-          {/* Pending Orders Card */}
-          <section className="overflow-hidden rounded-lg border border-bn-line bg-[#14161b]">
-            <div className="flex items-center justify-between border-b border-bn-line px-4 py-3">
-              <h2 className="text-[14px] font-bold text-bn-text">
-                Pending Orders ({pendingOrders.length})
+          {/* Pending Orders Section */}
+          <section className="px-4 py-4 sm:px-6">
+            <div className="mb-2 flex items-center justify-between border-b border-white/[0.08] pb-2.5">
+              <h2 className="text-[13px] font-bold tracking-wide text-bn-text uppercase">
+                Orders ({pendingOrders.length})
               </h2>
               {pendingOrders.length > 0 && (
                 <button
                   type="button"
                   onClick={() => void cancelAllPendingOrders()}
-                  className="text-[11.5px] font-semibold text-[#f87171] hover:underline"
+                  className="text-[11.5px] font-medium text-[#ff6b77] hover:underline"
                 >
                   Cancel All
                 </button>
@@ -590,56 +520,48 @@ export default function PositionsPage() {
             </div>
 
             {pendingOrders.length === 0 ? (
-              <div className="px-4 py-6 text-center text-[12px] text-bn-sub">
-                Tidak ada pending order aktif (Buy/Sell Limit & Buy/Sell Stop).
+              <div className="py-6 text-[12px] text-bn-sub">
+                Tidak ada pending order aktif (Limit / Stop).
               </div>
             ) : (
-              <div className="divide-y divide-bn-line/70">
+              <div className="divide-y divide-white/[0.06]">
                 {pendingOrders.map((ord) => {
                   const prec = instMap.get(ord.symbol)?.price_precision ?? 5
                   return (
                     <div
                       key={ord.order_id}
-                      className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-bn-card/40"
+                      className="flex items-center justify-between gap-3 py-3 hover:bg-white/[0.025]"
                     >
                       <div>
                         <div className="flex items-center gap-2">
                           <span className="text-[13.5px] font-bold text-bn-text">{ord.symbol}</span>
                           <span
                             className={cn(
-                              "rounded px-1.5 py-0.5 text-[10.5px] font-bold",
-                              ord.side === "BUY"
-                                ? "bg-[#2962ff]/20 text-[#5b9aff]"
-                                : "bg-[#f23645]/20 text-[#f87171]",
+                              "text-[11px] font-semibold lowercase",
+                              ord.side === "BUY" ? "text-[#5b9aff]" : "text-[#ff6b77]",
                             )}
                           >
-                            {ord.order_type.replace("_", " ").toLowerCase()}
+                            {ord.order_type.replace("_", " ")}
                           </span>
                         </div>
-                        <div className="tnum mt-1 font-mono text-[12px] text-bn-sub">
+                        <div className="tnum mt-0.5 font-mono text-[12px] text-bn-sub">
                           {ord.lot_size.toFixed(2)} lot at{" "}
-                          <strong className="text-bn-text">
-                            {ord.entry_price_quote.toFixed(prec)}
-                          </strong>
+                          <span className="text-bn-text">{ord.entry_price_quote.toFixed(prec)}</span>
                           {ord.sl_price !== null && (
-                            <span className="ml-3 text-[#f87171]">
-                              SL {ord.sl_price.toFixed(prec)}
-                            </span>
+                            <span className="ml-3 text-[#f87171]/85">SL {ord.sl_price.toFixed(prec)}</span>
                           )}
                           {ord.tp_price !== null && (
-                            <span className="ml-2 text-[#22ab94]">
-                              TP {ord.tp_price.toFixed(prec)}
-                            </span>
+                            <span className="ml-2 text-[#22ab94]/85">TP {ord.tp_price.toFixed(prec)}</span>
                           )}
                         </div>
                       </div>
 
                       <div className="flex items-center gap-3">
-                        <span className="text-[11.5px] font-semibold text-[#5b9aff]">placed</span>
+                        <span className="text-[11px] text-[#5b9aff]">placed</span>
                         <button
                           type="button"
                           onClick={() => void cancelPendingOrder(ord.order_id)}
-                          className="rounded border border-[#f23645]/40 bg-[#f23645]/10 px-2.5 py-1 text-[11px] font-semibold text-[#f87171] hover:bg-[#f23645]/20"
+                          className="rounded px-2.5 py-1 text-[11px] font-medium text-[#ff6b77] hover:bg-[#f23645]/20"
                         >
                           Cancel
                         </button>
@@ -661,9 +583,9 @@ export default function PositionsPage() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-lg border border-bn-line bg-[#14161b] p-5 text-bn-text shadow-2xl"
+            className="w-full max-w-sm rounded-lg border border-white/10 bg-[#14161b] p-5 text-bn-text shadow-2xl"
           >
-            <div className="mb-4 flex items-center justify-between">
+            <div className="mb-4 flex items-center justify-between border-b border-white/[0.08] pb-3">
               <div>
                 <h3 className="text-[14px] font-bold">
                   Modify SL / TP — {editingPos.symbol} ({editingPos.side} {editingPos.lot_size})
@@ -690,7 +612,7 @@ export default function PositionsPage() {
                   value={editSl}
                   onChange={(e) => setEditSl(e.target.value)}
                   placeholder="Kosongkan untuk menghapus SL"
-                  className="tnum w-full rounded border border-bn-line bg-bn-bg px-3 py-2 font-mono text-bn-text focus:border-[#f23645] focus:outline-none"
+                  className="tnum w-full border-b border-white/15 bg-transparent px-1 py-2 font-mono text-bn-text focus:border-[#f23645] focus:outline-none"
                 />
               </label>
 
@@ -702,7 +624,7 @@ export default function PositionsPage() {
                   value={editTp}
                   onChange={(e) => setEditTp(e.target.value)}
                   placeholder="Kosongkan untuk menghapus TP"
-                  className="tnum w-full rounded border border-bn-line bg-bn-bg px-3 py-2 font-mono text-bn-text focus:border-[#089981] focus:outline-none"
+                  className="tnum w-full border-b border-white/15 bg-transparent px-1 py-2 font-mono text-bn-text focus:border-[#089981] focus:outline-none"
                 />
               </label>
             </div>
@@ -711,7 +633,7 @@ export default function PositionsPage() {
               <button
                 type="button"
                 onClick={() => setEditingPos(null)}
-                className="rounded border border-bn-line bg-bn-card px-3.5 py-1.5 text-[12px] font-semibold text-bn-sub hover:text-bn-text"
+                className="rounded px-3.5 py-1.5 text-[12px] font-medium text-bn-sub hover:bg-white/[0.06] hover:text-bn-text"
               >
                 Batal
               </button>
@@ -751,7 +673,7 @@ function SummaryRow({
   tone?: "default" | "green" | "red" | "yellow" | "muted"
 }) {
   return (
-    <div className="flex items-center justify-between gap-2">
+    <div className="flex items-center justify-between gap-2 py-2">
       <dt className="text-bn-sub">{label}</dt>
       <dd
         className={cn(
@@ -770,5 +692,45 @@ function SummaryRow({
         {value}
       </dd>
     </div>
+  )
+}
+
+function BulkActionRow({
+  icon,
+  label,
+  count,
+  tone = "default",
+  disabled,
+  onClick,
+}: {
+  icon?: React.ReactNode
+  label: string
+  count: number
+  tone?: "default" | "red" | "green" | "yellow"
+  disabled: boolean
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      className={cn(
+        "flex w-full items-center justify-between py-2.5 text-left font-medium transition-colors hover:bg-white/[0.03] disabled:opacity-35",
+        tone === "red"
+          ? "text-[#ff6b77]"
+          : tone === "green"
+            ? "text-[#22ab94]"
+            : tone === "yellow"
+              ? "text-bn-yellow"
+              : "text-bn-text",
+      )}
+    >
+      <span className="inline-flex items-center gap-2">
+        {icon}
+        <span>{label}</span>
+      </span>
+      <span className="tnum font-mono text-[11px] text-bn-sub">{count}</span>
+    </button>
   )
 }
