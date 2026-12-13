@@ -104,9 +104,9 @@ Agar tidak pernah terjadi kebocoran informasi dari masa depan (*future leakage*)
 
 $$z_t = \frac{x_t - \mu_{t-W..t-1}}{\sigma_{t-W..t-1} + \varepsilon}$$
 
-Pada lapisan *order-flow* (`candle-flow-v1.0.0`), QuantForge memanfaatkan volume beli agresor (*taker buy base volume*, $V_t^{\text{taker\_buy}}$) yang tersedia langsung pada data candle kripto untuk mengekstrak tekanan beli-jual bersih tanpa memerlukan buku pesanan L2 yang berat:
+Pada lapisan *order-flow* (`candle-flow-v1.0.0`), QuantForge memanfaatkan volume beli agresor (*taker buy base volume*, $V_t^{\text{taker buy}}$) yang tersedia langsung pada data candle kripto untuk mengekstrak tekanan beli-jual bersih tanpa memerlukan buku pesanan L2 yang berat:
 
-$$\text{buy\_volume\_ratio}_t = \frac{V_t^{\text{taker\_buy}}}{V_t} \in [0, 1], \qquad \text{volume\_imbalance}_t = \frac{2 V_t^{\text{taker\_buy}} - V_t}{V_t} \in [-1, 1]$$
+$$\text{BuyVolRatio}_t = \frac{V_t^{\text{taker buy}}}{V_t} \in [0, 1], \qquad \text{VolImbalance}_t = \frac{2 V_t^{\text{taker buy}} - V_t}{V_t} \in [-1, 1]$$
 
 Untuk mencegah informasi label yang masih aktif "bocor" melintasi batas pelatihan dan validasi, skema *walk-forward* menerapkan **purging** (membuang sampel pelatihan yang horizon labelnya bersinggungan dengan awal jendela validasi) serta **embargo** antar-fold. Konsistensi ini dikunci melalui uji otomatis *future-mutation invariance*: mengubah harga dan volume setelah indeks $t$ tidak boleh mengubah satu bit pun fitur maupun prediksi pada indeks $\le t$.
 
@@ -304,13 +304,13 @@ xychart-beta
     bar [18, 15, 25, 11, 13, 2]
 ```
 
-Dimensi Keandalan | Indikator Terukur | Visual Skor Kesiapan
+Dimensi Keandalan | Indikator Terukur | Status Kesiapan
 :--- | :--- | :---
-**Validitas Order-Flow Historis** | `917.280 / 917.280` bar valid (`0` NaN, `0` zeroVol, `0` OOB) | `██████████` **100%**
-**Reproduksibilitas Hash PREREG-001** | `4 / 4` hash prediksi & fold manifest SHA-256 bit-identik | `██████████` **100%**
-**Kesehatan Pipeline PREREG-002** | `8 / 8` *health check* (leakage, determinism, null, planted, MDE) | `██████████` **100%**
-**Pengujian Otomatis Monorepo** | `482 / 482` tes lulus · `0` gagal · `0` dilewati | `██████████` **100%**
-**Status Konfirmasi Alpha Hold-Out** | `0 / 54` kandidat lolos ambang konfirmatori ketat (riset berlanjut) | `██░░░░░░░░` **Eksplorasi Aktif**
+**Validitas Order-Flow Historis** | `917.280 / 917.280` bar valid (`0` NaN, `0` zeroVol, `0` OOB) | ![100%](https://img.shields.io/badge/100%25-PASS-2EA043?style=flat-square)
+**Reproduksibilitas Hash PREREG-001** | `4 / 4` hash prediksi & fold manifest SHA-256 bit-identik | ![100%](https://img.shields.io/badge/100%25-IDENTIK-2EA043?style=flat-square)
+**Kesehatan Pipeline PREREG-002** | `8 / 8` *health check* (leakage, determinism, null, planted, MDE) | ![100%](https://img.shields.io/badge/8%2F8-PASS-2EA043?style=flat-square)
+**Pengujian Otomatis Monorepo** | `482 / 482` tes lulus · `0` gagal · `0` dilewati | ![100%](https://img.shields.io/badge/482%2F482-PASS-2EA043?style=flat-square)
+**Status Konfirmasi Alpha Hold-Out** | `0 / 54` kandidat lolos ambang konfirmatori ketat (riset berlanjut) | ![Eksplorasi](https://img.shields.io/badge/Eksplorasi-Aktif-D29922?style=flat-square)
 
 <details>
 <summary><strong>Lihat Jejak Hash Reproduksibilitas SHA-256 & Segel Tata Kelola (Klik untuk membuka)</strong></summary>
