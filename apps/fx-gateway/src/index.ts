@@ -6,8 +6,11 @@ import type { FeedMode } from './types.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const { dbPath, holdoutLockFilePath } = resolveDefaultPaths(__dirname);
+const defaultPaths = resolveDefaultPaths(__dirname);
+const dbPath = process.env.QF_GATEWAY_DB_PATH ?? defaultPaths.dbPath;
+const holdoutLockFilePath = process.env.QF_HOLDOUT_LOCK_PATH ?? defaultPaths.holdoutLockFilePath;
 const port = Number(process.env.QF_GATEWAY_PORT ?? 4010);
+const host = process.env.QF_GATEWAY_HOST ?? '127.0.0.1';
 const initialMode: FeedMode =
   process.env.QF_FEED_MODE === 'OFFLINE_REPLAY' ? 'OFFLINE_REPLAY' : 'LIVE_PUBLIC';
 
@@ -15,7 +18,7 @@ const gateway = createFxGatewayServer({
   dbPath,
   holdoutLockFilePath,
   port,
-  host: '127.0.0.1',
+  host,
   initialMode,
   allowLiveNetwork: process.env.QF_OFFLINE_ONLY !== '1',
 });

@@ -1,0 +1,79 @@
+# QuantForge — Local-First Docker Compose Stack (Paper-Only, Loopback-Safe)
+#
+# Usage:
+#   Terminal (Live / Offline):  docker compose up --build
+#   Air-Gap Offline Terminal:   QF_OFFLINE_ONLY=1 QF_FEED_MODE=OFFLINE_REPLAY docker compose up --build
+#   Reproducible Test Suite:    docker compose --profile research run --rm research
+#   Optional PostgreSQL Store:  docker compose --profile postgres up -d postgres
+
+services:
+  gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: gateway
+    container_name: quantforge-fx-gateway
+    restart: unless-stopped
+    ports:
+      # Bound strictly to host loopback for security (no unauthenticated LAN exposure)
+      - "127.0.0.1:4010:4010"
+    environment:
+      TZ: UTC
+      QF_GATEWAY_HOST: "0.0.0.0"
+      QF_GATEWAY_PORT: "4010"
+      QF_GATEWAY_DB_PATH: "/var/lib/quantforge/fx-gateway.sqlite"
+      QF_FEED_MODE: "${QF_FEED_MODE:-LIVE_PUBLIC}"
+      QF_OFFLINE_ONLY: "${QF_OFFLINE_ONLY:-0}"
+    volumes:
+      - qf_gateway_state:/var/lib/quantforge
+      - "${QF_DATA_DIR:-./data}:/data:ro"
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: web
+    container_name: quantforge-dashboard-web
+    restart: unless-stopped
+    depends_on:
+      gateway:
+        condition: service_healthy
+    ports:
+      # Bound strictly to host loopback by default
+      - "127.0.0.1:5173:5173"
+    environment:
+      TZ: UTC
+      QF_GATEWAY_URL: "http://gateway:4010"
+
+  research:
+    profiles: ["research"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: research
+    container_name: quantforge-research-runner
+    environment:
+      TZ: UTC
+      QF_OFFLINE_ONLY: "1"
+    volumes:
+      - "${QF_DATA_DIR:-./data}:/data:ro"
+      - "${QF_REPORTS_DIR:-./reports}:/reports"
+    command: ["npm", "test"]
+
+  postgres:
+    profiles: ["postgres"]
+    image: postgres:16-alpine
+    container_name: quantforge-postgres
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_USER: "${QF_PG_USER:-quantforge}"
+      POSTGRES_PASSWORD: "${QF_PG_PASSWORD:-quantforge_local_dev}"
+      POSTGRES_DB: "${QF_PG_DB:-quantforge}"
+    volumes:
+      - qf_postgres_data:/var/lib/postgresql/data
+
+volumes:
+  qf_gateway_state:
+  qf_postgres_data:

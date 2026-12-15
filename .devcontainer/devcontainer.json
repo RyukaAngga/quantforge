@@ -1,0 +1,36 @@
+{
+  "name": "QuantForge (Node 24 LTS Reproducible DevContainer)",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:24-bookworm",
+  "containerEnv": {
+    "TZ": "UTC",
+    "LANG": "C.UTF-8",
+    "QF_OFFLINE_ONLY": "0"
+  },
+  "forwardPorts": [4010, 5173],
+  "portsAttributes": {
+    "4010": {
+      "label": "QuantForge FX Paper Gateway",
+      "onAutoForward": "silent"
+    },
+    "5173": {
+      "label": "QuantForge Trading Terminal UI",
+      "onAutoForward": "notify"
+    }
+  },
+  "postCreateCommand": "npm ci && npm run build && npm --prefix apps/fx-gateway run build && npm --prefix apps/dashboard-web ci",
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "typescript.tsdk": "node_modules/typescript/lib",
+        "editor.formatOnSave": false
+      },
+      "extensions": [
+        "dbaeumer.vscode-eslint",
+        "vitest.explorer",
+        "bradlc.vscode-tailwindcss",
+        "bierner.markdown-mermaid"
+      ]
+    }
+  },
+  "remoteUser": "node"
+}

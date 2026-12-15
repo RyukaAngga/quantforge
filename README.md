@@ -9,8 +9,10 @@
 **Terminal Trading Multi-Aset Real-Time & Laboratorium Riset Kuantitatif — 100% Lokal, Deterministik, dan Siap Audit**  
 *Streaming Harga 1-Detik · Mesin Pola & ML Lokal · Inteligensi Makro Dwibahasa · Eksekusi Paper Deterministik · Nol Kebocoran Data*
 
+[![CI](https://github.com/RyukaAngga/quantforge/actions/workflows/ci.yml/badge.svg)](https://github.com/RyukaAngga/quantforge/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-3178C6?style=for-the-badge)](LICENSE)
 [![TypeScript Strict](https://img.shields.io/badge/TypeScript-5.7_Strict-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![Automated Tests](https://img.shields.io/badge/Automated_Tests-482%2F482_PASS-2EA043?style=for-the-badge&logo=vitest&logoColor=white)](#rekam-jejak-empiris--statistika-verifikasi)
+[![Automated Tests](https://img.shields.io/badge/Automated_Tests-488%2F488_PASS-2EA043?style=for-the-badge&logo=vitest&logoColor=white)](#rekam-jejak-empiris--statistika-verifikasi)
 [![Architecture](https://img.shields.io/badge/Architecture-100%25_Local_%26_Offline--Ready-8957E5?style=for-the-badge)](#peta-arsitektur-menyeluruh)
 [![Execution](https://img.shields.io/badge/Execution-Deterministic_Paper_Only-D29922?style=for-the-badge)](#batas-tanggung-jawab--status-pengembangan)
 
@@ -44,7 +46,7 @@ Prinsip Inti | Implementasi Nyata di QuantForge
 Metrik Kunci | Capaian Terverifikasi | Keterangan
 :--- | :--- | :---
 **Skala Data Historis DEV** | **918.720 bar** `1m` (`917.280` analisis + `1.440` embargo) | 21 bulan penuh BTC/USDT dengan 36 fold *expanding walk-forward* OOS.
-**Cakupan Pengujian Otomatis** | **482 / 482 tes PASS** (84 berkas uji, `0` gagal) | Unit, integrasi, mutasi masa depan, air-gap offline, hingga uji plasebo.
+**Cakupan Pengujian Otomatis** | **488 / 488 tes PASS** (85 berkas uji, `0` gagal) | Unit, integrasi, mutasi masa depan, air-gap offline, hingga uji plasebo.
 **Presisi Kesetaraan Riset ↔ Eksekusi** | $\max \|\Delta\| = \mathbf{3{,}47 \times 10^{-18}}$ pada **3.891 trade** | Label riset dan mesin paper execution identik hingga batas presisi `float64`.
 **Efisiensi Memori Zero-Swap** | **218,4 MB** puncak RAM (`SharedArrayBuffer`) | Menjalankan pelatihan walk-forward hampir 1 juta bar lancar di laptop hemat RAM.
 **Kecepatan Eksplorasi Multi-TF** | **50× lebih cepat** (`85,8 menit` → `100,6 detik`) | Screening 54 kandidat di timeframe `1h` & `4h` lengkap dengan penalti DSR jujur.
@@ -251,7 +253,7 @@ Seluruh fondasi riset tersebut kini terhubung ke antarmuka trading modern yang t
 ### 1. Gerbang Masuk & Dual-Feed Transparan
 - **Landing Page 3D Tanpa Login:** Dibuka oleh visualisasi 3D *Asteroid Belt* berbasis `three.js` dengan pemilihan cepat profil akun paper virtual (misalnya `Standard USD 10.000 · Leverage 1:100`) untuk langsung masuk ke terminal.
 - **Dual-Feed Jujur (`LIVE WS` vs `SIM LOCAL`):**
-  - Dalam mode **`LIVE WS`**, backend `fx-gateway` terhubung langsung ke feed publik *read-only* **Binance Vision** (`@kline_1s` + `@bookTicker` WebSocket 24/7 untuk `BTC/USDT`, `XAU/USD`, dan `EUR/USD`) serta **Yahoo Finance** untuk pasangan Forex Mayor/Cross (`GBP/USD`, `USD/JPY`, `GBP/JPY`, `AUD/USD`) dan saham Indonesia (`BBCA/IDR`). **Tidak ada tick palsu** yang disuntikkan ke mode *live*.
+  - Dalam mode **`LIVE WS`**, backend `fx-gateway` terhubung langsung ke stream publik *read-only* **Binance Public Market Data** (`data-stream.binance.vision`: `@kline_1s` + `@bookTicker` WebSocket 24/7 untuk `BTC/USDT`, serta **proksi pasar ter-tokenisasi** `PAXGUSDT` untuk `XAU/USD` dan `EURUSDT` untuk `EUR/USD`) ditambah feed publik **Yahoo Finance** untuk pasangan Forex Mayor/Cross (`GBP/USD`, `USD/JPY`, `GBP/JPY`, `AUD/USD`) dan saham Indonesia (`BBCA/IDR`). **Tidak ada tick palsu** yang disuntikkan ke mode *live*.
   - Dalam mode **`SIM LOCAL`**, sistem beralih ke generator harga deterministik lokal sehingga Anda tetap bisa berlatih penuh saat *offline* atau saat pasar Forex/saham tutup di akhir pekan.
 
 ### 2. Charting Pro, Eksekusi Fleksibel, & Bulk Operations
@@ -294,14 +296,14 @@ xychart-beta
 
 ### 2. Profil Kualitas Rekayasa & Distribusi Pengujian Otomatis
 
-Seluruh lapisan sistem dilindungi oleh **482 pengujian otomatis** lintas **84 berkas uji** beserta skrip verifikasi integritas baseline (`verify-against-tag.mjs`) yang menjaga 34 direktori/akar kode terlindungi tanpa penyimpangan:
+Seluruh lapisan sistem dilindungi oleh **488 pengujian otomatis** lintas **85 berkas uji** beserta skrip verifikasi integritas baseline (`verify-against-tag.mjs`) yang menjaga 34 direktori/akar kode terlindungi tanpa penyimpangan:
 
 ```mermaid
 xychart-beta
-    title "Distribusi 84 Berkas Pengujian Otomatis Lintas Lapisan Sistem (482 Tes PASS)"
+    title "Distribusi 85 Berkas Pengujian Otomatis Lintas Lapisan Sistem (488 Tes PASS)"
     x-axis ["Data & State", "Fitur & Pola", "ML & Prereg", "Exec & Lab", "Konteks & Ablasi", "Gateway & UI"]
     y-axis "Jumlah Berkas Uji" 0 --> 28
-    bar [18, 15, 25, 11, 13, 2]
+    bar [18, 15, 26, 11, 13, 2]
 ```
 
 Dimensi Keandalan | Indikator Terukur | Status Kesiapan
@@ -309,8 +311,8 @@ Dimensi Keandalan | Indikator Terukur | Status Kesiapan
 **Validitas Order-Flow Historis** | `917.280 / 917.280` bar valid (`0` NaN, `0` zeroVol, `0` OOB) | ![100%](https://img.shields.io/badge/100%25-PASS-2EA043?style=flat-square)
 **Reproduksibilitas Hash PREREG-001** | `4 / 4` hash prediksi & fold manifest SHA-256 bit-identik | ![100%](https://img.shields.io/badge/100%25-IDENTIK-2EA043?style=flat-square)
 **Kesehatan Pipeline PREREG-002** | `8 / 8` *health check* (leakage, determinism, null, planted, MDE) | ![100%](https://img.shields.io/badge/8%2F8-PASS-2EA043?style=flat-square)
-**Pengujian Otomatis Monorepo** | `482 / 482` tes lulus · `0` gagal · `0` dilewati | ![100%](https://img.shields.io/badge/482%2F482-PASS-2EA043?style=flat-square)
-**Status Konfirmasi Alpha Hold-Out** | `0 / 54` kandidat lolos ambang konfirmatori ketat (riset berlanjut) | ![Eksplorasi](https://img.shields.io/badge/Eksplorasi-Aktif-D29922?style=flat-square)
+**Pengujian Otomatis Monorepo** | `488 / 488` tes lulus · `0` gagal · `0` dilewati | ![100%](https://img.shields.io/badge/488%2F488-PASS-2EA043?style=flat-square)
+**Status Konfirmasi Alpha Hold-Out** | `0 / 54` (1h/4h DEV) & `0 / 280` (5y 4 aset) lolos ambang ketat DSR | ![Eksplorasi](https://img.shields.io/badge/Eksplorasi-Aktif-D29922?style=flat-square)
 
 <details>
 <summary><strong>Lihat Jejak Hash Reproduksibilitas SHA-256 & Segel Tata Kelola (Klik untuk membuka)</strong></summary>
@@ -364,22 +366,46 @@ npm --prefix apps/fx-gateway run dev
 npm --prefix apps/dashboard-web run dev
 ```
 
-> **Akses dari Handphone (Satu Wi-Fi Lokal):** Jalankan Terminal 2 dengan flag `-- --host 0.0.0.0` (`npm --prefix apps/dashboard-web run dev -- --host 0.0.0.0`), lalu buka alamat `Network: http://192.168.x.x:5173` yang muncul di terminal pada browser ponsel Anda.
+> **Akses dari Handphone & Catatan Keamanan LAN:** Jalankan Terminal 2 dengan flag `-- --host 0.0.0.0` (`npm --prefix apps/dashboard-web run dev -- --host 0.0.0.0`), lalu buka alamat `Network: http://192.168.x.x:5173` di browser ponsel Anda. Karena terminal sengaja didesain tanpa halaman login, **aktifkan mode LAN hanya pada jaringan Wi-Fi pribadi yang tepercaya** (lihat [SECURITY.md](SECURITY.md)).
 
-### 3. Alur Penggunaan Singkat
+### 3. Menjalankan via Docker & DevContainer (Lingkungan Terkunci Node 24 LTS)
+
+Untuk reproduksibilitas penuh antar-mesin (`TZ=UTC`, Node 24 LTS terkunci, binding aman ke `127.0.0.1` pada host):
+
+```bash
+# Menjalankan Terminal + FX Paper Gateway (http://127.0.0.1:5173)
+docker compose up --build
+
+# Mode Air-Gap 100% Offline
+QF_OFFLINE_ONLY=1 QF_FEED_MODE=OFFLINE_REPLAY docker compose up --build
+
+# Menjalankan seluruh suite pengujian deterministik di container terkunci
+docker compose --profile research run --rm research
+```
+
+Tersedia juga [`.devcontainer/devcontainer.json`](.devcontainer/devcontainer.json) untuk membuka proyek langsung di VS Code / GitHub Codespaces dengan lingkungan Node 24 LTS yang identik.
+
+### 4. Alur Penggunaan Singkat
 
 1. **Masuk Tanpa Login:** Buka `http://localhost:5173`, pilih profil akun paper virtual (misalnya *Standard USD 10.000 · Leverage 1:100*), lalu masuk ke terminal.
-2. **Pilih Pair & Timeframe:** Klik nama simbol di pojok kiri atas (`BTC/USDT`, `XAU/USD`, `EUR/USD`, `GBP/USD`, `USD/JPY`, `BBCA/IDR`, dll.) dan pilih timeframe mulai dari **`1s`** (live 24/7 pada kripto/emas) hingga **`1d`**. Klik tombol **`LIVE WS`** di header jika ingin beralih ke mode **`SIM LOCAL`** 100% offline.
+2. **Pilih Pair & Timeframe:** Klik nama simbol di pojok kiri atas (`BTC/USDT`, `XAU/USD`, `EUR/USD`, `GBP/USD`, `USD/JPY`, `BBCA/IDR`, dll.) dan pilih timeframe mulai dari **`1s`** (live 24/7 pada kripto/proksi emas) hingga **`1d`**. Klik tombol **`LIVE WS`** di header jika ingin beralih ke mode **`SIM LOCAL`** 100% offline.
 3. **Analisis & Eksekusi Order:** Aktifkan hingga 19 indikator kausal di menu *Indicators*, gambar struktur harga secara berantai dari toolbar kiri, lakukan entry cepat lewat **`SELL | Lot | BUY`**, atau buka **`Long Box` / `Short Box`** untuk menarik target TP & SL langsung di chart lalu klik **`Place BUY` / `Place SELL`**.
 4. **Kelola Posisi & Riset:** Buka **`Positions`** untuk *Bulk Operations* & *Break-Even* 1-klik, **`Strategy Lab`** untuk membandingkan 9 strategi, **`Calendar`** untuk katalis makro & *Shock Guard*, serta **`Journal`** untuk mengevaluasi riwayat transaksi Anda.
 
-### 4. Menjalankan Seluruh Uji Otomatis & Verifikasi Baseline
+### 5. Menjalankan Seluruh Uji Otomatis & Verifikasi Baseline
 
 ```bash
 npm test
+node tools/baseline/verify-against-tag.mjs --tag phase5.3-accepted
 ```
 
 ---
+
+## Lisensi, Keamanan, & Tata Kelola
+
+- **Lisensi Kode:** [MIT License](LICENSE). Seluruh dataset historis pihak ketiga (seperti Binance Public Data, HistData.com, maupun Yahoo Finance) **tidak** didistribusikan di dalam repositori ini dan tetap tunduk pada ketentuan serta lisensi penyedia datanya masing-masing.
+- **Keamanan & Pelaporan Kerentanan:** [SECURITY.md](SECURITY.md)
+- **Panduan Kontribusi & Kode Etik:** [CONTRIBUTING.md](CONTRIBUTING.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 
 ## Batas Tanggung Jawab & Status Pengembangan
 

@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build, Test, & Baseline Audit (Node 24 LTS)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository (full history for tag verification)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 24 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: |
+            package-lock.json
+            apps/dashboard-web/package-lock.json
+
+      - name: Install root workspace dependencies
+        run: npm ci
+
+      - name: Build core monorepo (packages, services, infra)
+        run: npm run build
+
+      - name: Build FX Paper Gateway
+        run: npm --prefix apps/fx-gateway run build
+
+      - name: Install & build Dashboard Web UI
+        run: |
+          npm --prefix apps/dashboard-web ci
+          npm --prefix apps/dashboard-web run build
+
+      - name: Run full Vitest suite (deterministic & air-gap offline tests)
+        env:
+          QF_OFFLINE_ONLY: '1'
+        run: npm test
+
+      - name: Verify protected baseline tag integrity
+        run: node tools/baseline/verify-against-tag.mjs --tag phase5.3-accepted
