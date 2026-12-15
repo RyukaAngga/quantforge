@@ -718,10 +718,11 @@ export function runOneShotOos005(reportOutDir = 'C:\\ryuka\\qf-data\\reports\\pr
     Chandelier_55_ATR3_1d: summarizeSlice(r1.chand),
   };
 
-  const dsrCombined = evaluateDeflatedSharpe(
-    trades.map((t) => t.vol10AllIn),
-    14,
-  );
+  const dsrCombined = evaluateDeflatedSharpe({
+    trade_returns: trades.map((t) => t.vol10AllIn),
+    n_trials: 14,
+    trial_sharpe_variance: 0.01,
+  });
 
   const reportPayload = {
     study_id: 'PREREG-005',
@@ -801,7 +802,7 @@ export function runOneShotOos005(reportOutDir = 'C:\\ryuka\\qf-data\\reports\\pr
     `| Saudara **Turtle 55/20 @1d** | ${siblings.Turtle_55_20_1d.n} | ${siblings.Turtle_55_20_1d.wr_pct}% | ${siblings.Turtle_55_20_1d.pf} | ${siblings.Turtle_55_20_1d.mean_vol_1x_pct >= 0 ? '+' : ''}${siblings.Turtle_55_20_1d.mean_vol_1x_pct}% | [${siblings.Turtle_55_20_1d.ci95_low}%, ${siblings.Turtle_55_20_1d.ci95_high}%] | ${siblings.Turtle_55_20_1d.mean_vol_15x_pct}% |`,
     `| Saudara **Chandelier 55/ATR3 @1d** | ${siblings.Chandelier_55_ATR3_1d.n} | ${siblings.Chandelier_55_ATR3_1d.wr_pct}% | ${siblings.Chandelier_55_ATR3_1d.pf} | ${siblings.Chandelier_55_ATR3_1d.mean_vol_1x_pct >= 0 ? '+' : ''}${siblings.Chandelier_55_ATR3_1d.mean_vol_1x_pct}% | [${siblings.Chandelier_55_ATR3_1d.ci95_low}%, ${siblings.Chandelier_55_ATR3_1d.ci95_high}%] | ${siblings.Chandelier_55_ATR3_1d.mean_vol_15x_pct}% |`,
     '',
-    `- **DSR Deskriptif (\`N_trials=14\`, \`n=${n}\`):** **${((dsrCombined.deflated_sharpe_ratio ?? 0) * 100).toFixed(1)}%** (per-trade Sharpe ${(dsrCombined.observed_sharpe ?? 0).toFixed(3)})`,
+    `- **DSR Deskriptif (\`N_trials=14\`, \`n=${n}\`):** **${((dsrCombined.deflated_sharpe_ratio ?? 0) * 100).toFixed(1)}%** (per-trade Sharpe ${(dsrCombined.per_trade_sharpe ?? 0).toFixed(3)})`,
   ].join('\n');
 
   fs.writeFileSync(path.join(reportOutDir, 'prereg-005-oos-report.md'), md + '\n', 'utf8');
