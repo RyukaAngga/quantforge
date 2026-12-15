@@ -1,0 +1,48 @@
+{
+  "study_id": "PREREG-004B",
+  "status": "LOCKED",
+  "created_utc": "2026-12-15T03:53:49.976Z",
+  "prereg_doc_path": "research/preregistration/PREREG-004B.md",
+  "prereg_doc_sha256": "39a48189b223fc938802a7eecca2b5349b669f1919b0eaa0cca564a03a493f8e",
+  "prereg_locked_tag": "prereg-004b-locked",
+  "prereg_locked_commit": "3e432fa460592c50a02e1cef03cfca259c974420",
+  "oos_dataset_identity_sha256": "194ca96ec5ed63fccda35aac877b2a03bb41dec67b7f6706551cfd12ac78475f",
+  "oos_files": [
+    {
+      "symbol": "LTC/USDT",
+      "filename": "LTCUSDT-4h-2019-2026.csv",
+      "full_path": "C:\\ryuka\\qf-data\\historical-2019-2026-alt\\LTCUSDT-4h-2019-2026.csv",
+      "rows": 17240,
+      "start_utc": "2019-02-01T00:00:00.000Z",
+      "end_utc": "2026-12-15T00:00:00.000Z",
+      "sha256": "be0dc61e71e49aa00a7eb16a7d1c05f6497cb3353a2e77b717e382b1a2111b18"
+    },
+    {
+      "symbol": "XRP/USDT",
+      "filename": "XRPUSDT-4h-2019-2026.csv",
+      "full_path": "C:\\ryuka\\qf-data\\historical-2019-2026-alt\\XRPUSDT-4h-2019-2026.csv",
+      "rows": 17240,
+      "start_utc": "2019-02-01T00:00:00.000Z",
+      "end_utc": "2026-12-15T00:00:00.000Z",
+      "sha256": "82b00987eb50e5a1ef70fc15084b5be2c5c02c4edb8959429ef7e5f7717e5ed7"
+    },
+    {
+      "symbol": "ADA/USDT",
+      "filename": "ADAUSDT-4h-2019-2026.csv",
+      "full_path": "C:\\ryuka\\qf-data\\historical-2019-2026-alt\\ADAUSDT-4h-2019-2026.csv",
+      "rows": 17240,
+      "start_utc": "2019-02-01T00:00:00.000Z",
+      "end_utc": "2026-12-15T00:00:00.000Z",
+      "sha256": "5ae4278ad2e1d6ac2e22a35dee1226b01c52cd4db2431386f06d83f118b4e947"
+    },
+    {
+      "symbol": "LINK/USDT",
+      "filename": "LINKUSDT-4h-2019-2026.csv",
+      "full_path": "C:\\ryuka\\qf-data\\historical-2019-2026-alt\\LINKUSDT-4h-2019-2026.csv",
+      "rows": 17240,
+      "start_utc": "2019-02-01T00:00:00.000Z",
+      "end_utc": "2026-12-15T00:00:00.000Z",
+      "sha256": "dbf48b9a7bd74dade5a53ab917f17118b5f2befc1e5f6810000af25abf254764"
+    }
+  ]
+}
