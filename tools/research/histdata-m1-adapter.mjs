@@ -364,3 +364,195 @@ export function auditHistDataQuality({ bars4h, totalM1, duplicates, nonMonotonic
     reasons,
   };
 }
+
+/**
+ * PREREG-003B Section 2 — Deterministic M1 sorting (stable ascending by tMs)
+ * and last-write-wins deduplication for identical timestamps.
+ */
+export function cleanAndSortHistDataM1Rows(rows) {
+  const indexed = rows.map((r, idx) => ({ r, idx }));
+  indexed.sort((a, b) => (a.r.tMs !== b.r.tMs ? a.r.tMs - b.r.tMs : a.idx - b.idx));
+  const out = [];
+  for (let i = 0; i < indexed.length; i++) {
+    const cur = indexed[i].r;
+    if (out.length > 0 && out[out.length - 1].tMs === cur.tMs) {
+      out[out.length - 1] = cur; // last-write-wins
+    } else {
+      out.push(cur);
+    }
+  }
+  return out;
+}
+
+function getEasterSundayUtc(year) {
+  // Anonymous Gregorian algorithm
+  const a = year % 19;
+  const b = Math.floor(year / 100);
+  const c = year % 100;
+  const d = Math.floor(b / 4);
+  const e = b % 4;
+  const f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4);
+  const k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31); // 3=Mar, 4=Apr
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  return Date.UTC(year, month - 1, day);
+}
+
+function isOfficialGoldMarketHolidayDate(utcMs) {
+  const d = new Date(utcMs);
+  const yr = d.getUTCFullYear();
+  const mo = d.getUTCMonth() + 1; // 1..12
+  const da = d.getUTCDate();
+  const dow = d.getUTCDay(); // 0=Sun..6=Sat
+
+  // New Year & Christmas windows
+  if ((mo === 12 && da >= 24 && da <= 26) || (mo === 12 && da === 31) || (mo === 1 && da <= 2)) {
+    return true;
+  }
+  // US Independence Day (Jul 3-5)
+  if (mo === 7 && da >= 3 && da <= 5) return true;
+  // Good Friday (Easter Sunday - 2 days, check +/-1 day UTC boundary)
+  const goodFridayMs = getEasterSundayUtc(yr) - 2 * 86_400_000;
+  if (Math.abs(Date.UTC(yr, mo - 1, da) - goodFridayMs) <= 86_400_000) return true;
+  // Memorial Day (last Monday of May, +/-1 day UTC)
+  if (mo === 5 && da >= 24 && da <= 31 && (dow === 0 || dow === 1 || dow === 2)) return true;
+  // Labor Day (first Monday of Sep, +/-1 day UTC)
+  if (mo === 9 && da >= 1 && da <= 8 && (dow === 0 || dow === 1 || dow === 2)) return true;
+  // Thanksgiving (4th Thursday of Nov + Black Friday)
+  if (mo === 11 && da >= 22 && da <= 29 && (dow === 4 || dow === 5 || dow === 6)) return true;
+  return false;
+}
+
+/**
+ * PREREG-003B Section 2 — Quality Audit with explicit holiday calendar & <=0.10% raw glitch cap.
+ */
+export function auditHistDataQualityPrereg003B({ bars4h, totalM1, duplicates, nonMonotonic }) {
+  const n = bars4h.length;
+  if (n === 0 || totalM1 === 0) {
+    return {
+      m1_rows: totalM1,
+      bars_4h: n,
+      duplicate_pct: 0,
+      non_monotonic_pct: 0,
+      incomplete_interior_pct: 0,
+      unscheduled_weekday_gaps_over_12h: 0,
+      max_unscheduled_weekday_gap_hours: 0,
+      passed: false,
+      reasons: ['EMPTY_DATASET'],
+    };
+  }
+
+  const dupPct = (duplicates / totalM1) * 100;
+  const nonMonoPct = (nonMonotonic / totalM1) * 100;
+  let incompleteInterior = 0;
+  let unscheduledGapsOver12h = 0;
+  let maxUnscheduledGapHours = 0;
+
+  for (let i = 0; i < n; i++) {
+    const prevContig = i > 0 && bars4h[i].start_time - bars4h[i - 1].start_time === FOUR_HOUR_US;
+    const nextContig = i + 1 < n && bars4h[i + 1].start_time - bars4h[i].start_time === FOUR_HOUR_US;
+    if (prevContig && nextContig && bars4h[i].trade_count < 60) {
+      incompleteInterior++;
+    }
+    if (i > 0) {
+      const prevEndMs = bars4h[i - 1].end_time / 1000;
+      const nextStartMs = bars4h[i].start_time / 1000;
+      const gapHours = (nextStartMs - prevEndMs) / 3_600_000;
+      if (gapHours <= 0) continue;
+
+      const isWeekend = isWeekendOrHolidayGap(prevEndMs, nextStartMs);
+      const isHoliday =
+        gapHours <= 24.0 &&
+        (isOfficialGoldMarketHolidayDate(prevEndMs) ||
+          isOfficialGoldMarketHolidayDate(nextStartMs) ||
+          isOfficialGoldMarketHolidayDate((prevEndMs + nextStartMs) / 2));
+
+      if (!isWeekend && !isHoliday) {
+        if (gapHours > maxUnscheduledGapHours) maxUnscheduledGapHours = gapHours;
+        if (gapHours > 12.0) unscheduledGapsOver12h++;
+      }
+    }
+  }
+
+  const incompletePct = (incompleteInterior / n) * 100;
+  const reasons = [];
+  if (dupPct > 0.1) reasons.push(`DUPLICATE_PCT=${dupPct.toFixed(4)}% > 0.10%`);
+  if (nonMonoPct > 0.1) reasons.push(`NON_MONOTONIC_PCT=${nonMonoPct.toFixed(4)}% > 0.10%`);
+  if (incompletePct > 3.0) reasons.push(`INCOMPLETE_INTERIOR_PCT=${incompletePct.toFixed(3)}% > 3.0%`);
+  if (unscheduledGapsOver12h > 0) {
+    reasons.push(
+      `UNSCHEDULED_WEEKDAY_GAPS_OVER_12H=${unscheduledGapsOver12h} (max=${maxUnscheduledGapHours.toFixed(1)}h)`,
+    );
+  }
+
+  return {
+    m1_rows: totalM1,
+    bars_4h: n,
+    duplicates,
+    non_monotonic: nonMonotonic,
+    duplicate_pct: Number(dupPct.toFixed(4)),
+    non_monotonic_pct: Number(nonMonoPct.toFixed(4)),
+    incomplete_interior_bars: incompleteInterior,
+    incomplete_interior_pct: Number(incompletePct.toFixed(3)),
+    unscheduled_weekday_gaps_over_12h: unscheduledGapsOver12h,
+    max_unscheduled_weekday_gap_hours: Number(maxUnscheduledGapHours.toFixed(2)),
+    passed: reasons.length === 0,
+    reasons,
+  };
+}
+
+export function loadHistDataZipsTo4hCleaned(zipPaths, { symbol = 'XAU/USD', decimals = 3 } = {}) {
+  const allRows = [];
+  const perYearStats = [];
+  let totalDuplicates = 0;
+  let totalNonMonotonic = 0;
+  const globalState = { lastTms: -Infinity, seen: new Set() };
+
+  for (const zp of zipPaths) {
+    const ext = extractFirstCsvBufferFromZip(zp);
+    const parsed = parseHistDataM1CsvText(ext.csvBuffer.toString('utf8'), globalState);
+    totalDuplicates += parsed.duplicates;
+    totalNonMonotonic += parsed.nonMonotonic;
+    const cleanedYear = cleanAndSortHistDataM1Rows(parsed.rows);
+    const year4h = aggregateHistDataM1To4h(cleanedYear, { symbol, decimals });
+    const yearMatch = zp.match(/M1(\d{4})\.zip$/i);
+    const yearLabel = yearMatch ? Number.parseInt(yearMatch[1], 10) : null;
+    perYearStats.push({
+      year: yearLabel,
+      m1_rows_raw: parsed.rows.length,
+      m1_rows_clean: cleanedYear.length,
+      bars_4h: year4h.length,
+      quality: auditHistDataQualityPrereg003B({
+        bars4h: year4h,
+        totalM1: parsed.rows.length,
+        duplicates: parsed.duplicates,
+        nonMonotonic: parsed.nonMonotonic,
+      }),
+    });
+    for (let i = 0; i < parsed.rows.length; i++) allRows.push(parsed.rows[i]);
+  }
+
+  const cleanedAll = cleanAndSortHistDataM1Rows(allRows);
+  const bars4h = aggregateHistDataM1To4h(cleanedAll, { symbol, decimals });
+  const overallQuality = auditHistDataQualityPrereg003B({
+    bars4h,
+    totalM1: allRows.length,
+    duplicates: totalDuplicates,
+    nonMonotonic: totalNonMonotonic,
+  });
+
+  return {
+    bars4h,
+    totalM1Raw: allRows.length,
+    totalM1Clean: cleanedAll.length,
+    duplicates: totalDuplicates,
+    nonMonotonic: totalNonMonotonic,
+    perYearStats,
+    overallQuality,
+  };
+}

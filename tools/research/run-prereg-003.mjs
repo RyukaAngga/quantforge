@@ -21,6 +21,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   extractFirstCsvBufferFromZip,
   loadHistDataZipsTo4h,
+  loadHistDataZipsTo4hCleaned,
   format4hCandlesToCsv,
   sha256Buffer,
 } from './histdata-m1-adapter.mjs';
@@ -46,6 +47,8 @@ const {
 const SCREENING_BASE_COMMIT = '8db9e85';
 const PREREG_DOC_PATH = path.join(REPO_ROOT, 'research/preregistration/PREREG-003.md');
 const DATA_LOCK_PATH = path.join(REPO_ROOT, 'research/preregistration/prereg-003-data-lock.json');
+const PREREG_003B_DOC_PATH = path.join(REPO_ROOT, 'research/preregistration/PREREG-003B.md');
+const DATA_LOCK_003B_PATH = path.join(REPO_ROOT, 'research/preregistration/prereg-003b-data-lock.json');
 
 export function mulberry32(seed) {
   let a = seed >>> 0;
@@ -65,9 +68,10 @@ export function mulberry32(seed) {
  */
 export function getSwapRateBpsForTimestamp(timestampUs, swapMode = 'PRIMARY_050') {
   if (swapMode === 'PRIMARY_050') return 0.5;
+  if (swapMode === 'ZIRP_025') return 0.25;
   if (swapMode === 'ERA_HISTORICAL') {
     const yr = new Date(timestampUs / 1000).getUTCFullYear();
-    if (yr === 2015 || yr === 2016 || yr === 2020) return 0.25;
+    if (yr <= 2016 || yr === 2020) return 0.25;
     if (yr >= 2017 && yr <= 2019) return 0.4;
     return 0.5;
   }
@@ -752,12 +756,278 @@ function runOneShotOos(zipDir, outDir, refCsvPath) {
   console.log(md);
 }
 
+function seal2009To2014DataLock(zipDir, outLockPath) {
+  const years = [2009, 2010, 2011, 2012, 2013, 2014];
+  const files = [];
+  for (const y of years) {
+    const zp = path.join(zipDir, `HISTDATA_COM_ASCII_XAUUSD_M1${y}.zip`);
+    if (!fs.existsSync(zp)) throw new Error(`SEAL_003B_MISSING_ZIP: ${zp}`);
+    const ext = extractFirstCsvBufferFromZip(zp);
+    files.push({
+      year: y,
+      zip_filename: path.basename(zp),
+      csv_filename: ext.entryName,
+      zip_sha256: ext.zipSha256,
+      csv_sha256: ext.csvSha256,
+    });
+  }
+  const preregSha = sha256Buffer(fs.readFileSync(PREREG_003B_DOC_PATH));
+  const tagCommit = git(['rev-list', '-n', '1', 'prereg-003b-locked']);
+  const headCommit = git(['rev-parse', 'HEAD']);
+  const diffServices = git(['diff', '--name-only', `${SCREENING_BASE_COMMIT}..HEAD`, '--', 'services/', 'packages/']);
+  if (diffServices.length > 0) {
+    throw new Error(`SERVICES_PACKAGES_MODIFIED_SINCE_${SCREENING_BASE_COMMIT}: ${diffServices}`);
+  }
+  const datasetIdentity = sha256Buffer(
+    Buffer.from(JSON.stringify(files.map((f) => [f.year, f.zip_sha256, f.csv_sha256]))),
+  );
+  const lockObj = {
+    study_id: 'PREREG-003B',
+    status: 'LOCKED',
+    created_utc: new Date().toISOString(),
+    prereg_doc_path: 'research/preregistration/PREREG-003B.md',
+    prereg_doc_sha256: preregSha,
+    prereg_locked_tag: 'prereg-003b-locked',
+    prereg_locked_commit: tagCommit,
+    screening_base_commit: SCREENING_BASE_COMMIT,
+    code_commit_at_seal: headCommit,
+    services_packages_diff_empty: true,
+    oos_dataset_identity_sha256: datasetIdentity,
+    oos_files: files,
+  };
+  fs.writeFileSync(outLockPath, JSON.stringify(lockObj, null, 2) + '\n', 'utf8');
+  console.log(JSON.stringify({ sealed: outLockPath, dataset_identity: datasetIdentity, files: files.length }, null, 2));
+}
+
+function runOneShotOos003B(zipDir, outDir, refCsvPath) {
+  const t0 = performance.now();
+  const guardErrors = [];
+
+  const status = git(['status', '--porcelain']);
+  if (status.length > 0) guardErrors.push(`DIRTY_WORKING_TREE: ${status.split('\n')[0]}`);
+
+  const lock = JSON.parse(fs.readFileSync(DATA_LOCK_003B_PATH, 'utf8'));
+  const docShaNow = sha256Buffer(fs.readFileSync(PREREG_003B_DOC_PATH));
+  if (docShaNow !== lock.prereg_doc_sha256) guardErrors.push('PREREG_003B_DOC_SHA256_MISMATCH');
+  const tagCommitNow = git(['rev-list', '-n', '1', 'prereg-003b-locked']);
+  if (tagCommitNow !== lock.prereg_locked_commit) guardErrors.push('PREREG_003B_TAG_COMMIT_MISMATCH');
+
+  const diffServices = git(['diff', '--name-only', `${SCREENING_BASE_COMMIT}..HEAD`, '--', 'services/', 'packages/']);
+  if (diffServices.length > 0) guardErrors.push(`SERVICES_PACKAGES_DRIFT: ${diffServices}`);
+
+  const oosZipPaths = lock.oos_files.map((f) => path.join(zipDir, f.zip_filename));
+  for (const f of lock.oos_files) {
+    const zp = path.join(zipDir, f.zip_filename);
+    if (!fs.existsSync(zp)) {
+      guardErrors.push(`MISSING_OOS_ZIP: ${f.zip_filename}`);
+      continue;
+    }
+    const ext = extractFirstCsvBufferFromZip(zp);
+    if (ext.zipSha256 !== f.zip_sha256 || ext.csvSha256 !== f.csv_sha256) {
+      guardErrors.push(`OOS_HASH_MISMATCH: ${f.zip_filename}`);
+    }
+  }
+
+  const repro = verifyRepro2021To2025(zipDir, refCsvPath);
+  if (!repro.passed) guardErrors.push('SECTION_8_REPRO_FAILED');
+
+  if (guardErrors.length > 0) {
+    console.error('[PREREG-003B] INVALID — Run Guards Failed:', guardErrors);
+    process.exit(1);
+  }
+
+  const loadedOos = loadHistDataZipsTo4hCleaned(oosZipPaths, { symbol: 'XAU/USD', decimals: 3 });
+  const qualityPassed = loadedOos.overallQuality.passed;
+
+  const tradesH3 = runIchimokuFixedHorizon({
+    candles: loadedOos.bars4h,
+    horizon: 3,
+    swapMode: 'PRIMARY_050',
+  });
+  const primarySum = summarizeTradeList(tradesH3, loadedOos.bars4h, { replicates: 10_000, seed: 42 });
+
+  const placebo = runRandomDirectionPlacebo({
+    candles: loadedOos.bars4h,
+    trades: tradesH3,
+    costCfg: makeXauCostConfig(1.0).cfg,
+    swapMode: 'PRIMARY_050',
+    seeds: 500,
+  });
+
+  const tradesH3Zirp = runIchimokuFixedHorizon({
+    candles: loadedOos.bars4h,
+    horizon: 3,
+    swapMode: 'ZIRP_025',
+  });
+  const zirpSum = summarizeTradeList(tradesH3Zirp, loadedOos.bars4h, { replicates: 10_000, seed: 42 });
+
+  const horizonFamily = [3, 4, 5, 6].map((h) => {
+    const tr = runIchimokuFixedHorizon({ candles: loadedOos.bars4h, horizon: h, swapMode: 'PRIMARY_050' });
+    return { horizon: h, ...summarizeTradeList(tr, loadedOos.bars4h, { replicates: 10_000, seed: 42 }) };
+  });
+
+  const longSum = summarizeTradeList(
+    tradesH3.filter((t) => t.dir === 'LONG'),
+    loadedOos.bars4h,
+    { replicates: 2_000, seed: 42 },
+  );
+  const shortSum = summarizeTradeList(
+    tradesH3.filter((t) => t.dir === 'SHORT'),
+    loadedOos.bars4h,
+    { replicates: 2_000, seed: 42 },
+  );
+
+  const eraSegments = [
+    { label: '2009-2011 (Bull)', years: [2009, 2010, 2011] },
+    { label: '2012-2014 (Bear/Crash)', years: [2012, 2013, 2014] },
+  ].map((seg) => ({
+    era: seg.label,
+    ...summarizeTradeList(
+      tradesH3.filter((t) => seg.years.includes(t.year)),
+      loadedOos.bars4h,
+      { replicates: 2_000, seed: 42 },
+    ),
+  }));
+
+  const plateau = runIchimokuPlateauDiagnostic(loadedOos.bars4h);
+
+  const combinedRets = [...tradesH3.map((t) => t.net10), ...repro.trades.map((t) => t.net10)];
+  const combinedDsr = evaluateDeflatedSharpe({
+    trade_returns: combinedRets,
+    n_trials: 282,
+    trial_sharpe_variance: 0.01,
+  });
+
+  const verdict = evaluateSequentialVerdict({
+    isValid: qualityPassed && repro.passed && guardErrors.length === 0,
+    tradeCount: primarySum.n,
+    meanNet10: primarySum.mean_net_1_0x_pct,
+    ci95Low10: primarySum.ci95_low_pct,
+    meanNet15: primarySum.mean_net_1_5x_pct,
+    placeboPercentile: placebo.percentile,
+  });
+
+  const gitCommit = git(['rev-parse', 'HEAD']);
+  const payload = {
+    study_id: 'PREREG-003B',
+    verdict,
+    git_commit: gitCommit,
+    prereg_doc_sha256: docShaNow,
+    oos_dataset_identity_sha256: lock.oos_dataset_identity_sha256,
+    data_quality_2009_2014: {
+      overall: loadedOos.overallQuality,
+      per_year: loadedOos.perYearStats,
+    },
+    primary_h3_oos_2009_2014: primarySum,
+    primary_h3_zirp_025_swap: zirpSum,
+    random_direction_placebo: placebo,
+    long_vs_short: { LONG: longSum, SHORT: shortSum },
+    era_segments: eraSegments,
+    horizon_family: horizonFamily,
+    ichimoku_plateau: plateau,
+    combined_2009_2014_plus_2021_2025_dsr_descriptive: {
+      n_combined: combinedRets.length,
+      n_trials: 282,
+      per_trade_sharpe: combinedDsr.per_trade_sharpe,
+      deflated_sharpe_ratio: combinedDsr.deflated_sharpe_ratio,
+    },
+  };
+
+  const deterministicResultSha256 = sha256Buffer(Buffer.from(JSON.stringify(payload)));
+  fs.mkdirSync(outDir, { recursive: true });
+  const jsonPath = path.join(outDir, 'prereg-003b-oos-report.json');
+  if (fs.existsSync(jsonPath)) {
+    const prev = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+    if (prev.deterministic_result_sha256 && prev.deterministic_result_sha256 !== deterministicResultSha256) {
+      throw new Error('INVALID_NON_DETERMINISTIC_SECOND_RUN: output hash differs from prior run!');
+    }
+  }
+
+  fs.writeFileSync(
+    jsonPath,
+    JSON.stringify({ ...payload, deterministic_result_sha256: deterministicResultSha256, elapsed_sec: Number(((performance.now() - t0) / 1000).toFixed(2)) }, null, 2) + '\n',
+    'utf8',
+  );
+
+  const f = (v, d = 3) => `${v >= 0 ? '+' : ''}${v.toFixed(d)}%`;
+  const md = [
+    '# QuantForge — Laporan Resmi PREREG-003B (Out-of-Time XAU/USD 2009–2014)',
+    '',
+    `- **Verdict Resmi:** **\`${verdict}\`**`,
+    `- **Commit Kode:** \`${gitCommit}\` (diff \`services/\` & \`packages/\` vs \`8db9e85\`: kosong)`,
+    `- **SHA-256 PREREG-003B.md:** \`${docShaNow}\``,
+    `- **SHA-256 Identitas Data OOS:** \`${lock.oos_dataset_identity_sha256}\``,
+    `- **SHA-256 Deterministik Hasil:** \`${deterministicResultSha256}\``,
+    `- **Audit Kualitas Data 2009–2014 (Bagian 2):** \`${qualityPassed ? 'PASS' : 'FAIL'}\` (${loadedOos.totalM1Raw.toLocaleString('en-US')} M1 mentah → ${loadedOos.totalM1Clean.toLocaleString('en-US')} bersih → ${loadedOos.bars4h.length.toLocaleString('en-US')} bar 4h; duplikat=${loadedOos.overallQuality.duplicate_pct}%, non-monoton=${loadedOos.overallQuality.non_monotonic_pct}%, gap hari kerja tak terjadwal >12j=${loadedOos.overallQuality.unscheduled_weekday_gaps_over_12h}, bar parsial interior=${loadedOos.overallQuality.incomplete_interior_pct}%)`,
+    '',
+    '## 1. Uji Konfirmatori Primer (Hipotesis A: H3 · Biaya 1,0× · Swap 0,50 bps · B = 10.000)',
+    '',
+    '| Metrik | Hasil OOS 2009–2014 | Syarat Gerbang |',
+    '| :--- | :--- | :--- |',
+    `| Jumlah Trade (\`n\`) | **${primarySum.n}** | ≥ 50 |`,
+    `| Mean Net Return (1,0× biaya + swap 0,50) | **${f(primarySum.mean_net_1_0x_pct, 4)}** | > 0% |`,
+    `| CI 95% Blok 5-Hari (B=10.000, seed 42) | **[${f(primarySum.ci95_low_pct, 4)}, ${f(primarySum.ci95_high_pct, 4)}]** | Batas bawah > 0% |`,
+    `| Mean Net Return (Stres 1,5× biaya) | **${f(primarySum.mean_net_1_5x_pct, 4)}** | > 0% |`,
+    `| Mean Net Return (Stres 2,0× biaya) | ${f(primarySum.mean_net_2_0x_pct, 4)} | Diagnostik |`,
+    `| Round-Trip Cost Total (\`round_trip_cost_bps\`) | **${primarySum.round_trip_cost_bps} bps** (dasar 5,0 + swap ${primarySum.mean_swap_bps.toFixed(3)}) | Transparansi |`,
+    `| Plasebo Arah Acak (500 seed, rasio LONG ${placebo.long_ratio_pct}%) | Persentil **${placebo.percentile}%** (plasebo mean ${f(placebo.mean_placebo_pct, 4)}) | ≥ 95% |`,
+    `| Win Rate / Profit Factor | ${primarySum.win_rate_pct.toFixed(1)}% / PF ${primarySum.profit_factor ?? 'Inf'} | Diagnostik |`,
+    `| Swap ZIRP Sekunder (0,25 bps/malam) | ${f(zirpSum.mean_net_1_0x_pct, 4)} (\`round_trip_cost_bps=${zirpSum.round_trip_cost_bps}\`) | Sekunder |`,
+    '',
+    '## 2. Diagnostik Keluarga Horizon (H3–H6), Arah, & Rezim (Bull 2009–2011 vs Bear/Crash 2012–2014)',
+    '',
+    '| Segmen | n | Win Rate | Mean Net 1,0× | CI 95% | Net 1,5× | `round_trip_cost_bps` |',
+    '| :--- | ---: | ---: | ---: | :--- | ---: | ---: |',
+    ...horizonFamily.map(
+      (h) => `| Horizon **H${h.horizon}** | ${h.n} | ${h.win_rate_pct.toFixed(1)}% | ${f(h.mean_net_1_0x_pct)} | [${f(h.ci95_low_pct)}, ${f(h.ci95_high_pct)}] | ${f(h.mean_net_1_5x_pct)} | ${h.round_trip_cost_bps} |`,
+    ),
+    `| Sisi **LONG** (H3) | ${longSum.n} | ${longSum.win_rate_pct.toFixed(1)}% | ${f(longSum.mean_net_1_0x_pct)} | [${f(longSum.ci95_low_pct)}, ${f(longSum.ci95_high_pct)}] | ${f(longSum.mean_net_1_5x_pct)} | ${longSum.round_trip_cost_bps} |`,
+    `| Sisi **SHORT** (H3) | ${shortSum.n} | ${shortSum.win_rate_pct.toFixed(1)}% | ${f(shortSum.mean_net_1_0x_pct)} | [${f(shortSum.ci95_low_pct)}, ${f(shortSum.ci95_high_pct)}] | ${f(shortSum.mean_net_1_5x_pct)} | ${shortSum.round_trip_cost_bps} |`,
+    ...eraSegments.map(
+      (e) => `| Rezim **${e.era}** (H3) | ${e.n} | ${e.win_rate_pct.toFixed(1)}% | ${f(e.mean_net_1_0x_pct)} | [${f(e.ci95_low_pct)}, ${f(e.ci95_high_pct)}] | ${f(e.mean_net_1_5x_pct)} | ${e.round_trip_cost_bps} |`,
+    ),
+    '',
+    '## 3. Plateau Parameter Ichimoku & DSR Deskriptif',
+    '',
+    `- **Tetangga Tetap:** ${plateau.fixed_neighbors.map((x) => `\`(${x.tenkan},${x.kijun},${x.senkouB})\`: ${f(x.mean_net_1_0x_pct)} (n=${x.n})`).join(' · ')}`,
+    `- **100 Tripel Acak (seed 42):** **${plateau.random_positive_count}/100 (${plateau.random_positive_pct}%)** positif · rata-rata ${f(plateau.random_mean_net_1_0x_pct, 4)}`,
+    `- **DSR Deskriptif (\`N_trials=282\`, \`n=${combinedRets.length}\`):** ${((combinedDsr.deflated_sharpe_ratio ?? 0) * 100).toFixed(1)}% (per-trade Sharpe ${(combinedDsr.per_trade_sharpe ?? 0).toFixed(3)})`,
+    '',
+  ].join('\n');
+
+  fs.writeFileSync(path.join(outDir, 'prereg-003b-oos-report.md'), md, 'utf8');
+  const runLogPath = 'C:\\ryuka\\qf-data\\reports\\run_log.jsonl';
+  fs.mkdirSync(path.dirname(runLogPath), { recursive: true });
+  fs.appendFileSync(
+    runLogPath,
+    JSON.stringify({
+      timestamp_utc: new Date().toISOString(),
+      study_id: 'PREREG-003B',
+      verdict,
+      git_commit: gitCommit,
+      prereg_doc_sha256: docShaNow,
+      oos_dataset_identity_sha256: lock.oos_dataset_identity_sha256,
+      deterministic_result_sha256: deterministicResultSha256,
+      n_trades_oos: primarySum.n,
+      mean_net_1_0x_pct: primarySum.mean_net_1_0x_pct,
+      ci95_pct: [primarySum.ci95_low_pct, primarySum.ci95_high_pct],
+      placebo_percentile: placebo.percentile,
+    }) + '\n',
+    'utf8',
+  );
+  console.log(md);
+}
+
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename);
 if (isMain) {
   if (process.argv.includes('--seal-data')) {
     const zipDir = getArg('--zip-dir') ?? path.join(process.env.USERPROFILE, 'Downloads');
     const outLock = getArg('--out-lock') ?? DATA_LOCK_PATH;
     seal2015To2020DataLock(zipDir, outLock);
+  } else if (process.argv.includes('--seal-data-003b')) {
+    const zipDir = getArg('--zip-dir') ?? path.join(process.env.USERPROFILE, 'Downloads');
+    const outLock = getArg('--out-lock') ?? DATA_LOCK_003B_PATH;
+    seal2009To2014DataLock(zipDir, outLock);
   } else if (process.argv.includes('--verify-repro')) {
     const zipDir = getArg('--zip-dir') ?? path.join(process.env.USERPROFILE, 'Downloads');
     const refCsv = getArg('--ref-csv') ?? 'C:\\ryuka\\qf-data\\historical-5y\\XAUUSD-4h-5y.csv';
@@ -769,8 +1039,13 @@ if (isMain) {
     const outDir = getArg('--out') ?? 'C:\\ryuka\\qf-data\\reports\\prereg-003-oos';
     const refCsv = getArg('--ref-csv') ?? 'C:\\ryuka\\qf-data\\historical-5y\\XAUUSD-4h-5y.csv';
     runOneShotOos(zipDir, outDir, refCsv);
+  } else if (process.argv.includes('--run-oos-003b')) {
+    const zipDir = getArg('--zip-dir') ?? path.join(process.env.USERPROFILE, 'Downloads');
+    const outDir = getArg('--out') ?? 'C:\\ryuka\\qf-data\\reports\\prereg-003b-oos';
+    const refCsv = getArg('--ref-csv') ?? 'C:\\ryuka\\qf-data\\historical-5y\\XAUUSD-4h-5y.csv';
+    runOneShotOos003B(zipDir, outDir, refCsv);
   } else {
-    console.error('Usage: node tools/research/run-prereg-003.mjs [--seal-data | --verify-repro | --run-oos]');
+    console.error('Usage: node tools/research/run-prereg-003.mjs [--seal-data | --seal-data-003b | --verify-repro | --run-oos | --run-oos-003b]');
     process.exit(2);
   }
 }

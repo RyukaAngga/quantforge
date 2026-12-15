@@ -3,6 +3,8 @@ import {
   parseHistDataM1CsvText,
   aggregateHistDataM1To4h,
   auditHistDataQuality,
+  auditHistDataQualityPrereg003B,
+  cleanAndSortHistDataM1Rows,
   format4hCandlesToCsv,
 } from './histdata-m1-adapter.mjs';
 import {
@@ -95,6 +97,45 @@ describe('PREREG-003 Section 8 — HistData Generic ASCII M1 Adapter & Aggregato
     });
     expect(badAudit.passed).toBe(false);
     expect(badAudit.weekday_gaps_over_8h).toBe(1);
+  });
+
+  it('PREREG-003B: deterministically sorts/deduplicates M1 (last-write-wins) and exempts Good Friday while flagging >12h unscheduled gaps', () => {
+    const messy = [
+      { tMs: 2000, o: 1, h: 2, l: 1, c: 2 },
+      { tMs: 1000, o: 3, h: 4, l: 3, c: 3.5 },
+      { tMs: 1000, o: 3, h: 4.5, l: 3, c: 4.2 }, // duplicate -> last-write-wins
+    ];
+    const clean = cleanAndSortHistDataM1Rows(messy);
+    expect(clean.length).toBe(2);
+    expect(clean[0].tMs).toBe(1000);
+    expect(clean[0].c).toBe(4.2);
+    expect(clean[1].tMs).toBe(2000);
+
+    const FOUR_H_US = 14_400_000_000;
+    const mkBar = (iso) => {
+      const s = Date.parse(iso) * 1000;
+      return { start_time: s, end_time: s + FOUR_H_US, trade_count: 240 };
+    };
+    // Good Friday 2014-04-18 (20h holiday closure -> exempt under PREREG-003B)
+    const gfBars = [mkBar('2014-04-17T20:00:00Z'), mkBar('2014-04-18T20:00:00Z')];
+    const gfAudit = auditHistDataQualityPrereg003B({
+      bars4h: gfBars,
+      totalM1: 10_000,
+      duplicates: 5, // 0.05% <= 0.10%
+      nonMonotonic: 4,
+    });
+    expect(gfAudit.passed).toBe(true);
+
+    // Random Wednesday 16h unscheduled gap -> FAIL
+    const badBars = [mkBar('2014-03-12T00:00:00Z'), mkBar('2014-03-12T20:00:00Z')];
+    const badAudit = auditHistDataQualityPrereg003B({
+      bars4h: badBars,
+      totalM1: 10_000,
+      duplicates: 0,
+      nonMonotonic: 0,
+    });
+    expect(badAudit.passed).toBe(false);
+    expect(badAudit.unscheduled_weekday_gaps_over_12h).toBe(1);
   });
 });
 

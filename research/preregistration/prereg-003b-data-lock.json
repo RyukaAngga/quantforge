@@ -1,0 +1,57 @@
+{
+  "study_id": "PREREG-003B",
+  "status": "LOCKED",
+  "created_utc": "2026-12-15T03:33:25.222Z",
+  "prereg_doc_path": "research/preregistration/PREREG-003B.md",
+  "prereg_doc_sha256": "1f5994565230fbfb07d96ab5c946ccdb549b49547b6eda51c8d3480c1fb6f539",
+  "prereg_locked_tag": "prereg-003b-locked",
+  "prereg_locked_commit": "7d40b455c3f6eed8da1bd1e007fb4a65abd94cb6",
+  "screening_base_commit": "8db9e85",
+  "code_commit_at_seal": "7d40b455c3f6eed8da1bd1e007fb4a65abd94cb6",
+  "services_packages_diff_empty": true,
+  "oos_dataset_identity_sha256": "cecdb29a2a45f8accfbb5a032c39a65864d57ea144a6ef81c4cf4859ac191838",
+  "oos_files": [
+    {
+      "year": 2009,
+      "zip_filename": "HISTDATA_COM_ASCII_XAUUSD_M12009.zip",
+      "csv_filename": "DAT_ASCII_XAUUSD_M1_2009.csv",
+      "zip_sha256": "60891e43b5cdb92834a0b582ee040f4d5a409fe5ffbb9f9d83190e020a559d6b",
+      "csv_sha256": "b9ce35138a58104a23feaa9f6e0ac8f8a1afea9390cd579106bf1feea79b3763"
+    },
+    {
+      "year": 2010,
+      "zip_filename": "HISTDATA_COM_ASCII_XAUUSD_M12010.zip",
+      "csv_filename": "DAT_ASCII_XAUUSD_M1_2010.csv",
+      "zip_sha256": "0c96454b792317999a918d7ae28123f89c740d315e1d0b6937e6e9ac36c83134",
+      "csv_sha256": "f6f93434e4357cf18163f32a259a15f79edc03d87b8e551d6097a9ea04b13d2e"
+    },
+    {
+      "year": 2011,
+      "zip_filename": "HISTDATA_COM_ASCII_XAUUSD_M12011.zip",
+      "csv_filename": "DAT_ASCII_XAUUSD_M1_2011.csv",
+      "zip_sha256": "6b48d5a23c6d702f0859fe26e78fe61dd66161240999c5b2a473ea3b713eb8f7",
+      "csv_sha256": "8552745f8686a13ae1cd15ba44ba825f718e515e7e424bba98a511a5b9ec9700"
+    },
+    {
+      "year": 2012,
+      "zip_filename": "HISTDATA_COM_ASCII_XAUUSD_M12012.zip",
+      "csv_filename": "DAT_ASCII_XAUUSD_M1_2012.csv",
+      "zip_sha256": "66954b906552f053b9815d38f69f9405b5f61da17ad75c297394ab30fdfd1cc0",
+      "csv_sha256": "557c8a6ff1bd24535446937359bc42c176e10077aeb7e7aa686c21249d6d463d"
+    },
+    {
+      "year": 2013,
+      "zip_filename": "HISTDATA_COM_ASCII_XAUUSD_M12013.zip",
+      "csv_filename": "DAT_ASCII_XAUUSD_M1_2013.csv",
+      "zip_sha256": "805267a6100103d1a5d3618f62e6d5ed731d16ed2621302e8b4a9127b6c99da8",
+      "csv_sha256": "0d0e77e8222c222202b2f98966fd61d4e252858486c513916a4e34cc92c33814"
+    },
+    {
+      "year": 2014,
+      "zip_filename": "HISTDATA_COM_ASCII_XAUUSD_M12014.zip",
+      "csv_filename": "DAT_ASCII_XAUUSD_M1_2014.csv",
+      "zip_sha256": "d342c8005382ec989532eb7f6314b9873aa8291491b1e15e5e04089e930f61e8",
+      "csv_sha256": "c47302ead3008b728f64ed0e054c747476e4bfdab17aa08a0558b8bf21382a38"
+    }
+  ]
+}
