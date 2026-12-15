@@ -1,0 +1,39 @@
+{
+  "study_id": "PREREG-004",
+  "status": "LOCKED",
+  "created_utc": "2026-12-15T03:49:09.936Z",
+  "prereg_doc_path": "research/preregistration/PREREG-004.md",
+  "prereg_doc_sha256": "3393b49424c05d204d50a1e9a565b9557b0fe1a06b90f1ca9eedde9abb2b42c6",
+  "prereg_locked_tag": "prereg-004-locked",
+  "prereg_locked_commit": "4b0ba73ab4aec24183c2cb7bbf3bee84a3c5c42b",
+  "oos_dataset_identity_sha256": "0051459b5d25b450bef12c7b120a6c8a34708e785269a850a765c0be70601b72",
+  "oos_files": [
+    {
+      "symbol": "BTC/USDT",
+      "filename": "BTCUSDT-4h-2017-2021.csv",
+      "full_path": "C:\\ryuka\\qf-data\\historical-2017-2021\\BTCUSDT-4h-2017-2021.csv",
+      "rows": 9020,
+      "start_utc": "2017-11-01T00:00:00.000Z",
+      "end_utc": "2021-12-15T20:00:00.000Z",
+      "sha256": "09babbf7e01f12c7e99a4f60fd8cefee8f5f013538bc055e3ed85e7270b4bf7b"
+    },
+    {
+      "symbol": "ETH/USDT",
+      "filename": "ETHUSDT-4h-2017-2021.csv",
+      "full_path": "C:\\ryuka\\qf-data\\historical-2017-2021\\ETHUSDT-4h-2017-2021.csv",
+      "rows": 9020,
+      "start_utc": "2017-11-01T00:00:00.000Z",
+      "end_utc": "2021-12-15T20:00:00.000Z",
+      "sha256": "e73f86d5976f8a02be39e012c336f3922c8f2becdd54bbaad6619e61bce730c9"
+    },
+    {
+      "symbol": "BNB/USDT",
+      "filename": "BNBUSDT-4h-2017-2021.csv",
+      "full_path": "C:\\ryuka\\qf-data\\historical-2017-2021\\BNBUSDT-4h-2017-2021.csv",
+      "rows": 8990,
+      "start_utc": "2017-11-06T00:00:00.000Z",
+      "end_utc": "2021-12-15T20:00:00.000Z",
+      "sha256": "ba9dc7fa28fa9f0ad04c59140406047d419b91704100e7ef5bc4890247049bc6"
+    }
+  ]
+}
