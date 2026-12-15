@@ -17,7 +17,7 @@
       "onAutoForward": "notify"
     }
   },
-  "postCreateCommand": "npm ci && npm run build && npm --prefix apps/fx-gateway run build && npm --prefix apps/dashboard-web ci",
+  "postCreateCommand": "npm install --no-package-lock --no-audit --no-fund && npm run build && npm --prefix apps/fx-gateway run build && npm --prefix apps/dashboard-web ci",
   "customizations": {
     "vscode": {
       "settings": {

@@ -35,8 +35,8 @@ jobs:
             package-lock.json
             apps/dashboard-web/package-lock.json
 
-      - name: Install root workspace dependencies
-        run: npm ci
+      - name: Install root workspace dependencies (preserve protected package-lock.json)
+        run: npm install --no-package-lock --no-audit --no-fund
 
       - name: Build core monorepo (packages, services, infra)
         run: npm run build

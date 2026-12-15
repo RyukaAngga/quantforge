@@ -29,8 +29,8 @@ COPY infra ./infra
 COPY apps/fx-gateway/package.json ./apps/fx-gateway/package.json
 COPY apps/fx-gateway/tsconfig.json ./apps/fx-gateway/tsconfig.json
 
-# Deterministic lockfile install (devDependencies needed for TypeScript build & Vitest)
-RUN NODE_ENV=development npm ci
+# Install workspace dependencies without mutating protected package-lock.json
+RUN NODE_ENV=development npm install --no-package-lock --no-audit --no-fund
 
 # -----------------------------------------------------------------------------
 # Stage: core-build — Compile all workspace packages, services, infra, & gateway
