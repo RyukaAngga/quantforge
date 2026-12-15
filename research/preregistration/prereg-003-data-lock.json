@@ -1,0 +1,57 @@
+{
+  "study_id": "PREREG-003",
+  "status": "LOCKED",
+  "created_utc": "2026-12-15T03:02:34.721Z",
+  "prereg_doc_path": "research/preregistration/PREREG-003.md",
+  "prereg_doc_sha256": "4e97df2926d7f25522d48a03446a8bf27d7f72fe0881ac5b5f461f626d88bd60",
+  "prereg_locked_tag": "prereg-003-locked",
+  "prereg_locked_commit": "9e3832bf0988c53b1b118450716c45d67ec70346",
+  "screening_base_commit": "8db9e85",
+  "code_commit_at_seal": "9e3832bf0988c53b1b118450716c45d67ec70346",
+  "services_packages_diff_empty": true,
+  "oos_dataset_identity_sha256": "36888284db6d6d47dd511a74738135f67dcff7a0797c886be01b6cd955b9fa36",
+  "oos_files": [
+    {
+      "year": 2015,
+      "zip_filename": "HISTDATA_COM_ASCII_XAUUSD_M12015.zip",
+      "csv_filename": "DAT_ASCII_XAUUSD_M1_2015.csv",
+      "zip_sha256": "21ed022f1ee5377f37fe2f78288de40653a14173d29e589d35cf2a5a3cc22ef3",
+      "csv_sha256": "364710198f34a8a2d0aafa75c5306dc2f21b29a4ce0fbc365c8fb837d7d86dfd"
+    },
+    {
+      "year": 2016,
+      "zip_filename": "HISTDATA_COM_ASCII_XAUUSD_M12016.zip",
+      "csv_filename": "DAT_ASCII_XAUUSD_M1_2016.csv",
+      "zip_sha256": "a258029bc2f21581b19619edaec33d1df2cd98e03d7cf0ee76c101e9e5cd6a3f",
+      "csv_sha256": "1934015f50b6d4fefdef5734bc06efcdefcaf67f138f7dd391a6febb6b166524"
+    },
+    {
+      "year": 2017,
+      "zip_filename": "HISTDATA_COM_ASCII_XAUUSD_M12017.zip",
+      "csv_filename": "DAT_ASCII_XAUUSD_M1_2017.csv",
+      "zip_sha256": "a39c1ccaaeb022c83309685107c9e619c2bcff8b2fd94fbd7405a721a4fe70ff",
+      "csv_sha256": "b97c6ecb8dbc0fa11f8f32082498573b36f0a0276e51c843b5609b16fdeb0ad7"
+    },
+    {
+      "year": 2018,
+      "zip_filename": "HISTDATA_COM_ASCII_XAUUSD_M12018.zip",
+      "csv_filename": "DAT_ASCII_XAUUSD_M1_2018.csv",
+      "zip_sha256": "625f521a364aba0887d5acd27405a9e001a426d686ac1e4e15377356e9bd5c4f",
+      "csv_sha256": "dc736f1df7fa3cf1f4e61b415e116efa651cdf16afb7b01eed1f9070979e9095"
+    },
+    {
+      "year": 2019,
+      "zip_filename": "HISTDATA_COM_ASCII_XAUUSD_M12019.zip",
+      "csv_filename": "DAT_ASCII_XAUUSD_M1_2019.csv",
+      "zip_sha256": "0ba9fcfbe1a0b640329de9f2b3682d67449d708a92b144f19e51e74480201d79",
+      "csv_sha256": "3e36b6d016333fda2282f6937c33d6ef999402e19c80415b61d794168c3cc843"
+    },
+    {
+      "year": 2020,
+      "zip_filename": "HISTDATA_COM_ASCII_XAUUSD_M12020.zip",
+      "csv_filename": "DAT_ASCII_XAUUSD_M1_2020.csv",
+      "zip_sha256": "4942ba4cc97b85b8fa3ec62a6a35925632722910eeb5478b1a87d728d62a3d11",
+      "csv_sha256": "f1fbe3572f49246291d53fbac8825f9004b1a387f192edafeb7aef336eefbeec"
+    }
+  ]
+}
