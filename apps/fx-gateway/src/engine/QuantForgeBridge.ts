@@ -10,6 +10,7 @@
 
 import type { CanonicalCandleEvent } from '../../../../packages/event-schema/dist/index.js';
 import {
+  MARKET_EXECUTION_PRESETS,
   TechnicalIndicatorEngine,
   StrategyComparisonArena,
   createDefaultInstitutionalStrategySuite,
@@ -18,6 +19,7 @@ import {
   type IndicatorSnapshot,
   type MarketPresetName,
 } from '../../../../services/strategy-lab/dist/index.js';
+import { computeExecutableNetReturn } from '../../../../services/statistical-engine/dist/index.js';
 import {
   ContextIntelligenceEngine,
   type ContextAssetClass,
@@ -353,9 +355,251 @@ export function evaluateRealMarketContext(
   };
 }
 
+export interface CtaTrailingSnapshot {
+  readonly strategy_id: 'chandelier_55_atr3_cta';
+  readonly display_name: string;
+  readonly active_position: 'LONG' | 'SHORT' | 'FLAT';
+  readonly latest_action: 'LONG' | 'SHORT' | 'ABSTAIN';
+  readonly reason: string;
+  readonly risk_weight: number;
+  readonly atr14: number | null;
+  readonly init_stop_price: number | null;
+  readonly active_trailing_stop_price: number | null;
+  readonly entry_price: number | null;
+  readonly closed_trades: number;
+  readonly win_rate_pct: number | null;
+  readonly profit_factor: number | null;
+  readonly mean_vol_return_pct: number;
+  readonly cumulative_vol_return_pct: number;
+  readonly max_drawdown_vol_pct: number;
+}
+
+function computeCtaRiskWeight(entryPrice: number, initStopPrice: number): number {
+  if (!(entryPrice > 0) || !Number.isFinite(initStopPrice)) return 1.0;
+  const stopPct = Math.abs(entryPrice - initStopPrice) / entryPrice;
+  return stopPct > 0.002 ? Math.min(2.0, 0.02 / stopPct) : 1.0;
+}
+
+/**
+ * Compute Uncapped Chandelier 55/ATR3 Trailing CTA + Volatility-Parity Sizing
+ * strictly causally across the active OHLCV bar series.
+ */
+function computeUncappedChandelierCtaLive(
+  inst: FxInstrumentMeta,
+  bars: readonly ReplayOhlcBar[],
+  snapshots: readonly Readonly<IndicatorSnapshot>[],
+  presetName: MarketPresetName,
+): CtaTrailingSnapshot {
+  const entryLen = 55;
+  const atrStopMult = 2.0;
+  const chandelierMult = 3.0;
+  const displayName = 'Uncapped Chandelier 55/ATR3 CTA (Vol-Parity)';
+
+  const presetOpt = MARKET_EXECUTION_PRESETS[presetName]?.options ?? MARKET_EXECUTION_PRESETS.FOREX_MAJOR.options;
+  const costProfile = {
+    fee_bps: presetOpt.taker_fee_bps ?? 1.0,
+    fixed_slippage_bps:
+      presetOpt.fixed_slippage_bps ?? (presetOpt.spread_bps !== undefined ? presetOpt.spread_bps / 2 : 0.8),
+    latency_slippage_bps: 0,
+    slippage_model: 'FIXED_BPS' as const,
+  };
+
+  if (bars.length < entryLen + 2) {
+    return {
+      strategy_id: 'chandelier_55_atr3_cta',
+      display_name: displayName,
+      active_position: 'FLAT',
+      latest_action: 'ABSTAIN',
+      reason: `Warming up 55-bar Donchian channel (${bars.length}/${entryLen + 2} bars loaded)`,
+      risk_weight: 1.0,
+      atr14: snapshots[bars.length - 1]?.atr ?? null,
+      init_stop_price: null,
+      active_trailing_stop_price: null,
+      entry_price: null,
+      closed_trades: 0,
+      win_rate_pct: null,
+      profit_factor: null,
+      mean_vol_return_pct: 0,
+      cumulative_vol_return_pct: 0,
+      max_drawdown_vol_pct: 0,
+    };
+  }
+
+  let pos: {
+    dir: 'LONG' | 'SHORT';
+    entryP: number;
+    initStopP: number;
+    stopP: number;
+    peak: number;
+    riskWeight: number;
+  } | null = null;
+
+  const volReturns: number[] = [];
+  let wins = 0;
+  let grossWin = 0;
+  let grossLoss = 0;
+  let eq = 1.0;
+  let peakEq = 1.0;
+  let maxDd = 0;
+
+  const lastIdx = bars.length - 1;
+  for (let i = entryLen; i < bars.length; i++) {
+    const b = bars[i];
+    const atrVal = snapshots[i]?.atr ?? null;
+
+    if (pos) {
+      let exitNow = false;
+      let exitP = b.close;
+
+      if (pos.dir === 'LONG') {
+        if (b.open <= pos.stopP) {
+          exitNow = true;
+          exitP = b.open;
+        } else if (b.low <= pos.stopP) {
+          exitNow = true;
+          exitP = pos.stopP;
+        } else {
+          if (b.high > pos.peak) pos.peak = b.high;
+          if (atrVal !== null && atrVal > 0) {
+            pos.stopP = Math.max(pos.stopP, pos.peak - chandelierMult * atrVal);
+          }
+        }
+      } else {
+        if (b.open >= pos.stopP) {
+          exitNow = true;
+          exitP = b.open;
+        } else if (b.high >= pos.stopP) {
+          exitNow = true;
+          exitP = pos.stopP;
+        } else {
+          if (b.low < pos.peak) pos.peak = b.low;
+          if (atrVal !== null && atrVal > 0) {
+            pos.stopP = Math.min(pos.stopP, pos.peak + chandelierMult * atrVal);
+          }
+        }
+      }
+
+      if (exitNow && exitP > 0 && pos.entryP > 0) {
+        const net = computeExecutableNetReturn(pos.dir, pos.entryP, exitP, costProfile).net_return_exact;
+        const volRet = net * pos.riskWeight;
+        volReturns.push(volRet);
+        if (volRet > 0) {
+          wins++;
+          grossWin += volRet;
+        } else if (volRet < 0) {
+          grossLoss += Math.abs(volRet);
+        }
+        eq *= 1 + volRet;
+        if (eq > peakEq) peakEq = eq;
+        const dd = peakEq > 0 ? (peakEq - eq) / peakEq : 0;
+        if (dd > maxDd) maxDd = dd;
+        pos = null;
+      }
+      continue;
+    }
+
+    if (i >= lastIdx) continue;
+    if (atrVal === null || !(atrVal > 0)) continue;
+
+    let hiN = -Infinity;
+    let loN = Infinity;
+    for (let k = i - entryLen; k < i; k++) {
+      if (bars[k].high > hiN) hiN = bars[k].high;
+      if (bars[k].low < loN) loN = bars[k].low;
+    }
+    const nextOpen = bars[i + 1].open;
+    if (!(nextOpen > 0)) continue;
+
+    if (b.close > hiN) {
+      const initStopP = nextOpen - atrStopMult * atrVal;
+      pos = {
+        dir: 'LONG',
+        entryP: nextOpen,
+        initStopP,
+        stopP: initStopP,
+        peak: nextOpen,
+        riskWeight: computeCtaRiskWeight(nextOpen, initStopP),
+      };
+    } else if (b.close < loN) {
+      const initStopP = nextOpen + atrStopMult * atrVal;
+      pos = {
+        dir: 'SHORT',
+        entryP: nextOpen,
+        initStopP,
+        stopP: initStopP,
+        peak: nextOpen,
+        riskWeight: computeCtaRiskWeight(nextOpen, initStopP),
+      };
+    }
+  }
+
+  const lastBar = bars[lastIdx];
+  const lastAtr = snapshots[lastIdx]?.atr ?? null;
+  let lastHi = -Infinity;
+  let lastLo = Infinity;
+  for (let k = lastIdx - entryLen; k < lastIdx; k++) {
+    if (bars[k].high > lastHi) lastHi = bars[k].high;
+    if (bars[k].low < lastLo) lastLo = bars[k].low;
+  }
+
+  let latestAction: 'LONG' | 'SHORT' | 'ABSTAIN' = 'ABSTAIN';
+  let suggestedWeight = 1.0;
+  let initStopDisplay: number | null = null;
+  let activeStopDisplay: number | null = null;
+  let entryDisplay: number | null = null;
+  let reason = 'Inside 55-bar Donchian channel — awaiting breakout close';
+
+  if (pos) {
+    latestAction = pos.dir;
+    suggestedWeight = pos.riskWeight;
+    initStopDisplay = roundTo(pos.initStopP, inst.price_precision);
+    activeStopDisplay = roundTo(pos.stopP, inst.price_precision);
+    entryDisplay = roundTo(pos.entryP, inst.price_precision);
+    reason = `Active ${pos.dir} trend hold · Chandelier 3.0x ATR trail @ ${activeStopDisplay}`;
+  } else if (lastAtr !== null && lastAtr > 0) {
+    if (lastBar.close > lastHi) {
+      latestAction = 'LONG';
+      initStopDisplay = roundTo(lastBar.close - atrStopMult * lastAtr, inst.price_precision);
+      suggestedWeight = computeCtaRiskWeight(lastBar.close, lastBar.close - atrStopMult * lastAtr);
+      reason = `55-bar upside breakout (${lastBar.close} > ${roundTo(lastHi, inst.price_precision)}) · next-open fill candidate`;
+    } else if (lastBar.close < lastLo) {
+      latestAction = 'SHORT';
+      initStopDisplay = roundTo(lastBar.close + atrStopMult * lastAtr, inst.price_precision);
+      suggestedWeight = computeCtaRiskWeight(lastBar.close, lastBar.close + atrStopMult * lastAtr);
+      reason = `55-bar downside breakout (${lastBar.close} < ${roundTo(lastLo, inst.price_precision)}) · next-open fill candidate`;
+    } else {
+      suggestedWeight = computeCtaRiskWeight(lastBar.close, lastBar.close - atrStopMult * lastAtr);
+      reason = `Range-bound (${roundTo(lastLo, inst.price_precision)} – ${roundTo(lastHi, inst.price_precision)}) · stand-by Vol-Parity ${roundTo(suggestedWeight, 2)}x`;
+    }
+  }
+
+  const closedTrades = volReturns.length;
+  const meanVolPct = closedTrades > 0 ? (volReturns.reduce((a, r) => a + r, 0) / closedTrades) * 100 : 0;
+
+  return {
+    strategy_id: 'chandelier_55_atr3_cta',
+    display_name: displayName,
+    active_position: pos ? pos.dir : 'FLAT',
+    latest_action: latestAction,
+    reason,
+    risk_weight: roundTo(suggestedWeight, 2),
+    atr14: lastAtr !== null ? roundTo(lastAtr, inst.price_precision) : null,
+    init_stop_price: initStopDisplay,
+    active_trailing_stop_price: activeStopDisplay,
+    entry_price: entryDisplay,
+    closed_trades: closedTrades,
+    win_rate_pct: closedTrades > 0 ? roundTo((wins / closedTrades) * 100, 1) : null,
+    profit_factor: grossLoss > 0 ? roundTo(grossWin / grossLoss, 2) : null,
+    mean_vol_return_pct: roundTo(meanVolPct, 3),
+    cumulative_vol_return_pct: roundTo((eq - 1) * 100, 2),
+    max_drawdown_vol_pct: roundTo(maxDd * 100, 2),
+  };
+}
+
 /**
  * Run the real Phase 6.5 StrategyComparisonArena (9 built-in strategies + Confluence Matrix +
- * Deflated Sharpe Ratio & BH-FDR) on the active symbol's OHLCV bars.
+ * Deflated Sharpe Ratio & BH-FDR) on the active symbol's OHLCV bars, plus live Uncapped
+ * Chandelier 55/ATR3 CTA + Vol-Parity monitoring.
  */
 export function runRealStrategyLabArena(
   inst: FxInstrumentMeta,
@@ -401,6 +645,7 @@ export function runRealStrategyLabArena(
     readonly confidence: number;
     readonly reason: string;
   }>;
+  readonly cta_trailing: CtaTrailingSnapshot;
 } {
   const canonical = toCanonicalCandles(inst, bars);
   const presetName = (inst.friction_preset_key as MarketPresetName) || 'FOREX_MAJOR';
@@ -516,5 +761,6 @@ export function runRealStrategyLabArena(
             : null,
       })),
     latest_signals: latestSignals,
+    cta_trailing: computeUncappedChandelierCtaLive(inst, bars, snapshots, presetName),
   };
 }

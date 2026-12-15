@@ -12,7 +12,7 @@
 [![CI](https://github.com/RyukaAngga/quantforge/actions/workflows/ci.yml/badge.svg)](https://github.com/RyukaAngga/quantforge/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-3178C6?style=for-the-badge)](LICENSE)
 [![TypeScript Strict](https://img.shields.io/badge/TypeScript-5.7_Strict-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![Automated Tests](https://img.shields.io/badge/Automated_Tests-488%2F488_PASS-2EA043?style=for-the-badge&logo=vitest&logoColor=white)](#rekam-jejak-empiris--statistika-verifikasi)
+[![Automated Tests](https://img.shields.io/badge/Automated_Tests-492%2F492_PASS-2EA043?style=for-the-badge&logo=vitest&logoColor=white)](#rekam-jejak-empiris--statistika-verifikasi)
 [![Architecture](https://img.shields.io/badge/Architecture-100%25_Local_%26_Offline--Ready-8957E5?style=for-the-badge)](#peta-arsitektur-menyeluruh)
 [![Execution](https://img.shields.io/badge/Execution-Deterministic_Paper_Only-D29922?style=for-the-badge)](#batas-tanggung-jawab--status-pengembangan)
 
@@ -46,7 +46,7 @@ Prinsip Inti | Implementasi Nyata di QuantForge
 Metrik Kunci | Capaian Terverifikasi | Keterangan
 :--- | :--- | :---
 **Skala Data Historis DEV** | **918.720 bar** `1m` (`917.280` analisis + `1.440` embargo) | 21 bulan penuh BTC/USDT dengan 36 fold *expanding walk-forward* OOS.
-**Cakupan Pengujian Otomatis** | **488 / 488 tes PASS** (85 berkas uji, `0` gagal) | Unit, integrasi, mutasi masa depan, air-gap offline, hingga uji plasebo.
+**Cakupan Pengujian Otomatis** | **492 / 492 tes PASS** (86 berkas uji, `0` gagal) | Unit, integrasi, mutasi masa depan, air-gap offline, hingga uji plasebo.
 **Presisi Kesetaraan Riset ↔ Eksekusi** | $\max \|\Delta\| = \mathbf{3{,}47 \times 10^{-18}}$ pada **3.891 trade** | Label riset dan mesin paper execution identik hingga batas presisi `float64`.
 **Efisiensi Memori Zero-Swap** | **218,4 MB** puncak RAM (`SharedArrayBuffer`) | Menjalankan pelatihan walk-forward hampir 1 juta bar lancar di laptop hemat RAM.
 **Kecepatan Eksplorasi Multi-TF** | **50× lebih cepat** (`85,8 menit` → `100,6 detik`) | Screening 54 kandidat di timeframe `1h` & `4h` lengkap dengan penalti DSR jujur.
@@ -263,7 +263,7 @@ Seluruh fondasi riset tersebut kini terhubung ke antarmuka trading modern yang t
   - Tombol **One-Click `SELL | Lot | BUY`** bersudut tegas untuk *entry* cepat tanpa wajib TP/SL (*naked order*).
   - **Long / Short TP–SL Box** semi-transparan yang tertambat langsung pada koordinat waktu candle (tidak ikut bergeser menutupi layar saat chart di-*scroll*), dapat diseret untuk mengatur Risk/Reward, lalu langsung dieksekusi lewat tombol `Place BUY` / `Place SELL`.
 - **Halaman Khusus `Positions` & Bulk Operations:** Menampilkan metrik akun penuh (`Balance`, `Equity`, `Used Margin`, `Free Margin`, `Margin Level %`, `Accrued Swap`), *Partial Close*, tombol instan `BEP` (*Break-Even*), modifikasi SL/TP, simulasi otomatis **Margin Call (100%)** dan **Stop-Out (50%)**, serta aksi masal 1-klik (*Close All*, *Close Profitable*, *Close Losing*, *Set All Profitable → BEP*, *Cancel All Pending*).
-- **Modul Pendukung Terintegrasi:** Tab **Calendar** (jadwal makro + *Shock Guard*), **Strategy Lab** (uji & bandingkan 9 strategi), **Journal** (riwayat transaksi tertutup & statistik performa), **Settings**, serta tata letak responsif yang dapat dibuka langsung dari layar HP melalui Wi-Fi lokal.
+- **Modul Pendukung Terintegrasi:** Tab **Calendar** (jadwal makro + *Shock Guard*), **Strategy Lab** (uji 8 strategi + monitor langsung **Uncapped Chandelier 55/ATR3 CTA Vol-Parity** + silsilah studi `PREREG-001`–`004B`), **Journal** (riwayat transaksi tertutup & statistik performa), **Settings**, serta tata letak responsif yang dapat dibuka langsung dari layar HP melalui Wi-Fi lokal.
 
 ---
 
@@ -284,26 +284,37 @@ Studi / Kandidat | Timeframe & Fitur | Jumlah Trade (`n`) | Mean Net Return (1,0
 **Eksplorasi `TTM Squeeze`** | `4h H=12` · Strategy Lab | `49` | **+0,331%** | +0,271% | `51,0%` vs `52,4%` | Eksploratif · DSR `18,7%`
 **Eksplorasi `Liquidity Sweep SMC`** | `4h H=12` · Strategy Lab | `67` | **+0,548%** | +0,488% | `49,3%` vs `52,4%` | Eksploratif · DSR `29,9%` (`n=67`)
 
-> **Pelajaran Ilmiah Kunci:** Pada timeframe `1m`, seluruh 8 uji kesehatan sistem (reproduksibilitas hash, validitas 917.280 bar *order-flow*, *zero-leakage*, determinisme, kontrol plasebo *flow-shuffle*, kontrol nol *label-shuffle*, hingga pemulihan sinyal tanam +40 bps dengan MDE `+2 bps`) lulus sempurna — membuktikan pipeline tidak cacat, melainkan biaya round-trip `0,12%` secara struktural terlalu berat untuk gerak 15 menit (`23 bps`). Saat dieksplorasi ke timeframe `1h` dan `4h` (54 kandidat dalam `100,6 detik`), arah ekonomi berbalik positif pada beberapa kandidat bahkan di skenario biaya `1,5×`, namun karena sampel 21 bulan di `4h` masih terbatas (`n = 44–70`), **0 dari 54 kandidat** lolos ambang ketat (`CI95 > 0` & `DSR >= 95%`), sehingga **kedua segel hold-out tetap dipertahankan `LOCKED` (`unlock_count = 0`)**.
+> **Pelajaran Ilmiah Kunci:** Pada timeframe `1m`, seluruh 8 uji kesehatan sistem (reproduksibilitas hash, validitas 917.280 bar *order-flow*, *zero-leakage*, determinisme, kontrol plasebo *flow-shuffle*, kontrol nol *label-shuffle*, hingga pemulihan sinyal tanam +40 bps dengan MDE `+2 bps`) lulus sempurna — membuktikan pipeline tidak cacat, melainkan biaya round-trip `0,12%` secara struktural terlalu berat untuk gerak 15 menit (`23 bps`). Saat dieksplorasi ke timeframe `1h` dan `4h`, arah ekonomi berbalik positif, sehingga riset berlanjut ke uji **Out-of-Time (OOT) preregistrasi** untuk strategi berhorizon tetap (`PREREG-003/3B`) dan tren *uncapped trailing* (`PREREG-004/4B`).
 
 ```mermaid
 xychart-beta
-    title "Perbandingan Mean Net Return Empiris (%) pada Biaya 1,0x — Data DEV"
-    x-axis ["PREREG-001 1m", "PREREG-002 1m", "ML 23f 1h", "ML 23f 4h", "TTM 4h", "SMC Sweep 4h"]
-    y-axis "Mean Net Return (%)" -0.2 --> 0.6
-    bar [-0.120, -0.124, 0.132, 0.273, 0.331, 0.548]
+    title "Perbandingan Mean Net Return Empiris (%) pada Biaya 1,0x"
+    x-axis ["PREREG-001 1m", "PREREG-002 1m", "PREREG-003B XAU", "PREREG-004B 4-Alt", "PREREG-004 CTA", "Turtle 55/20 1d"]
+    y-axis "Mean Net Return (%)" -0.2 --> 1.25
+    bar [-0.120, -0.124, -0.031, 0.085, 0.791, 1.153]
 ```
 
-### 2. Profil Kualitas Rekayasa & Distribusi Pengujian Otomatis
+### 2. Rekam Jejak Uji Out-of-Time Multi-Aset (`PREREG-003` → `PREREG-004B`)
 
-Seluruh lapisan sistem dilindungi oleh **488 pengujian otomatis** lintas **85 berkas uji** beserta skrip verifikasi integritas baseline (`verify-against-tag.mjs`) yang menjaga 34 direktori/akar kode terlindungi tanpa penyimpangan:
+Studi | Aset & Aturan | Trade (`n`) | Mean Net 1,0× | Stres 1,5× & Margin | Plasebo & Kualitas Data | Verdict Resmi
+:--- | :--- | :---: | :---: | :---: | :---: | :---
+**PREREG-003** | `XAU/USD 4h` · Ichimoku `H3` (2015–2020) | `128` | **+0,0829%** | `+0,0558%` · 5,4 bps | Plasebo `100%` · Data `FAIL` (duplikat) | **`INVALID`** (Audit data)
+**PREREG-003B** | `XAU/USD 4h` · Ichimoku `H3` (2009–2014) | `134` | **−0,0314%** | `−0,0587%` · WR `43,3%` | Plasebo `58%` · Plateau `7/100` · 1 gap >12j | **`INVALID` / Ditutup**
+**PREREG-004** | `BTC/ETH/BNB 4h` · Chandelier 55/ATR3 (2017–2021) | `483` | **+0,7914%** *(Vol)* | `+0,7642%` · Borrow `+0,776%` | Plasebo **`99,8%`** · Outage `32j > 24j` | **`INVALID`** (1 gap bursa)
+**PREREG-004B** | `LTC/XRP/ADA/LINK 4h` · Chandelier 55/ATR3 (2019–2026) | `1.251` | **+0,0851%** *(Vol)* | `+0,0597%` · Borrow `+0,071%` | Plasebo `94%` (`<95%`) · Data **`PASS`** (`≤12j`) | **`INCONCLUSIVE-POSITIVE`**
+
+> **Temuan Nyata Uncapped Trailing CTA (`PREREG-004B`):** Mengganti batas keluar horizon tetap menjadi **Uncapped Chandelier 55/ATR3 + Vol-Parity Sizing** menjaga hasil bersih multi-aset tetap positif melampaui biaya transaksi (`+0,0851%` pada 1×, `+0,0709%` termasuk biaya pinjam SHORT `3 bps/hari`) di dua era pasar (`2019–2022 +0,111%`, `2023–2026 +0,061%`), namun dispersi kinerja altcoin membuat CI 95% (`[-0,118%, +0,291%]`) belum menembus nol. Menariknya, varian saudara **Turtle 55/20 @1d** mencatat rata-rata bersih `+1,153%` (PF `1,854`, `n=173`), menjadi kandidat fokus studi preregistrasi berikutnya — sementara kedua segel *hold-out* tetap dijaga `LOCKED`.
+
+### 3. Profil Kualitas Rekayasa & Distribusi Pengujian Otomatis
+
+Seluruh lapisan sistem dilindungi oleh **492 pengujian otomatis** lintas **86 berkas uji** beserta skrip verifikasi integritas baseline (`verify-against-tag.mjs`) yang menjaga 34 direktori/akar kode terlindungi tanpa penyimpangan:
 
 ```mermaid
 xychart-beta
-    title "Distribusi 85 Berkas Pengujian Otomatis Lintas Lapisan Sistem (488 Tes PASS)"
+    title "Distribusi 86 Berkas Pengujian Otomatis Lintas Lapisan Sistem (492 Tes PASS)"
     x-axis ["Data & State", "Fitur & Pola", "ML & Prereg", "Exec & Lab", "Konteks & Ablasi", "Gateway & UI"]
     y-axis "Jumlah Berkas Uji" 0 --> 28
-    bar [18, 15, 26, 11, 13, 2]
+    bar [18, 15, 27, 11, 13, 2]
 ```
 
 Dimensi Keandalan | Indikator Terukur | Status Kesiapan
@@ -311,8 +322,8 @@ Dimensi Keandalan | Indikator Terukur | Status Kesiapan
 **Validitas Order-Flow Historis** | `917.280 / 917.280` bar valid (`0` NaN, `0` zeroVol, `0` OOB) | ![100%](https://img.shields.io/badge/100%25-PASS-2EA043?style=flat-square)
 **Reproduksibilitas Hash PREREG-001** | `4 / 4` hash prediksi & fold manifest SHA-256 bit-identik | ![100%](https://img.shields.io/badge/100%25-IDENTIK-2EA043?style=flat-square)
 **Kesehatan Pipeline PREREG-002** | `8 / 8` *health check* (leakage, determinism, null, planted, MDE) | ![100%](https://img.shields.io/badge/8%2F8-PASS-2EA043?style=flat-square)
-**Pengujian Otomatis Monorepo** | `488 / 488` tes lulus · `0` gagal · `0` dilewati | ![100%](https://img.shields.io/badge/488%2F488-PASS-2EA043?style=flat-square)
-**Status Konfirmasi Alpha Hold-Out** | `0 / 54` (1h/4h DEV) & `0 / 280` (5y 4 aset) lolos ambang ketat DSR | ![Eksplorasi](https://img.shields.io/badge/Eksplorasi-Aktif-D29922?style=flat-square)
+**Pengujian Otomatis Monorepo** | `492 / 492` tes lulus · `0` gagal · `0` dilewati (`86` berkas) | ![100%](https://img.shields.io/badge/492%2F492-PASS-2EA043?style=flat-square)
+**Status Konfirmasi Alpha Hold-Out** | `0 / 54`, `0 / 280`, & `PREREG-004B INCONCLUSIVE-POSITIVE` (`CI95` melewati 0) | ![Hold-Out Terkunci](https://img.shields.io/badge/Hold--Out-LOCKED-D29922?style=flat-square)
 
 <details>
 <summary><strong>Lihat Jejak Hash Reproduksibilitas SHA-256 & Segel Tata Kelola (Klik untuk membuka)</strong></summary>
@@ -326,6 +337,9 @@ Artefak Audit | Hash SHA-256 Terverifikasi | Status
 `PREREG-001` Fold Manifest LONG | `2e47e4f4297d9ea2f4562158ffa7dd25d8cb3a1797c557fe046047adfa6e5870` | Bit-identik lintas run
 `PREREG-001` Fold Manifest SHORT | `5c5001f6b7d65a58fb05dd869446cd5b9aecd8859c8355ad2759a088ea65c715` | Bit-identik lintas run
 `PREREG-002` Dokumen Terkunci | `922f1c2fa2e46672155722b575e39842e03a42be55f5551797279535bf6c4ef0` | Terverifikasi (`LOCKED`/`LOCKED`)
+`PREREG-004` Laporan CTA 2017–2021 | `34395fbfca6bc882f44bf207379eb8602302e01a5f078a237d134b1930e7e0b7` | `+0,7914%` (`INVALID`, gap 32j)
+`PREREG-004B` Data OOS 4-Altcoin (2019–2026) | `194ca96ec5ed63fccda35aac877b2a03bb41dec67b7f6706551cfd12ac78475f` | Audit Data `PASS` (`≤12j`)
+`PREREG-004B` Hasil Deterministik OOS | `db6a23c0cd135d440d984648e2eaa4db0993517998390c12c3767c2c76363223` | `INCONCLUSIVE-POSITIVE` (`n=1.251`)
 
 </details>
 

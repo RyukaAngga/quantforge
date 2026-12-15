@@ -334,6 +334,24 @@ export interface StrategyLabReport {
     confidence: number
     reason: string
   }>
+  cta_trailing?: {
+    strategy_id: "chandelier_55_atr3_cta"
+    display_name: string
+    active_position: "LONG" | "SHORT" | "FLAT"
+    latest_action: "LONG" | "SHORT" | "ABSTAIN"
+    reason: string
+    risk_weight: number
+    atr14: number | null
+    init_stop_price: number | null
+    active_trailing_stop_price: number | null
+    entry_price: number | null
+    closed_trades: number
+    win_rate_pct: number | null
+    profit_factor: number | null
+    mean_vol_return_pct: number
+    cumulative_vol_return_pct: number
+    max_drawdown_vol_pct: number
+  }
 }
 
 export interface JournalResponse {
