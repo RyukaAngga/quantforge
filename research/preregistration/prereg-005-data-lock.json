@@ -1,0 +1,289 @@
+{
+  "schema_version": "prereg-005-data-lock-v1",
+  "sealed_at_utc": "2026-12-15T04:31:54.247Z",
+  "study_id": "PREREG-005",
+  "prereg_doc_sha256": "281e287dc1c08a676a2a823925dd16237fb0381a9d3e2719a329d576e7e1d322",
+  "combined_data_identity_sha256": "44621e2ad88bdaf9078ed534656798c86a46133fc2a7d357e36ced444043baf9",
+  "files": [
+    {
+      "asset": "GBPUSD",
+      "asset_class": "FOREX_MAJOR",
+      "source": "YAHOO",
+      "file": "C:\\ryuka\\qf-data\\prereg-005-global-1d\\GBPUSD-1d.csv",
+      "sha256": "eb9717d3870304fe9c88d3ce6b3b82e5a0b3d8c35f20691e7a044187386d0822",
+      "bytes": 401316,
+      "bars": 4412,
+      "first_utc_date": "2010-01-01",
+      "last_utc_date": "2026-12-14",
+      "audit": {
+        "bars": 4412,
+        "duplicates": 0,
+        "non_monotonic": 0,
+        "invalid_ohlc": 0,
+        "max_gap_days": 5,
+        "max_allowed_gap_days": 6,
+        "passed": true
+      }
+    },
+    {
+      "asset": "USDJPY",
+      "asset_class": "FOREX_MAJOR",
+      "source": "YAHOO",
+      "file": "C:\\ryuka\\qf-data\\prereg-005-global-1d\\USDJPY-1d.csv",
+      "sha256": "400c706fef8f9f83f1c8153f8fe47f173f31ccf6c4fed6c0e202bbd75ac66a5d",
+      "bytes": 395281,
+      "bars": 4412,
+      "first_utc_date": "2010-01-01",
+      "last_utc_date": "2026-12-14",
+      "audit": {
+        "bars": 4412,
+        "duplicates": 0,
+        "non_monotonic": 0,
+        "invalid_ohlc": 0,
+        "max_gap_days": 5,
+        "max_allowed_gap_days": 6,
+        "passed": true
+      }
+    },
+    {
+      "asset": "AUDUSD",
+      "asset_class": "FOREX_MAJOR",
+      "source": "YAHOO",
+      "file": "C:\\ryuka\\qf-data\\prereg-005-global-1d\\AUDUSD-1d.csv",
+      "sha256": "970ea34221efcd2fcebc0a9d2da8546e5079f74a6249657a1cb274cd7ab483cb",
+      "bytes": 403348,
+      "bars": 4411,
+      "first_utc_date": "2010-01-01",
+      "last_utc_date": "2026-12-14",
+      "audit": {
+        "bars": 4411,
+        "duplicates": 0,
+        "non_monotonic": 0,
+        "invalid_ohlc": 0,
+        "max_gap_days": 5,
+        "max_allowed_gap_days": 6,
+        "passed": true
+      }
+    },
+    {
+      "asset": "USDCHF",
+      "asset_class": "FOREX_MAJOR",
+      "source": "YAHOO",
+      "file": "C:\\ryuka\\qf-data\\prereg-005-global-1d\\USDCHF-1d.csv",
+      "sha256": "ca75188679fdc0a5e06631ab6587a7b32e620cf39ed1e0dd4c22314d5d560c72",
+      "bytes": 403216,
+      "bars": 4409,
+      "first_utc_date": "2010-01-01",
+      "last_utc_date": "2026-12-14",
+      "audit": {
+        "bars": 4409,
+        "duplicates": 0,
+        "non_monotonic": 0,
+        "invalid_ohlc": 0,
+        "max_gap_days": 5,
+        "max_allowed_gap_days": 6,
+        "passed": true
+      }
+    },
+    {
+      "asset": "GLD",
+      "asset_class": "US_COMMODITIES_ETF",
+      "source": "YAHOO",
+      "file": "C:\\ryuka\\qf-data\\prereg-005-global-1d\\GLD-1d.csv",
+      "sha256": "f8e84f4af93042fb66987f0b89193a0db01c18782b0a03e6663913a8d2f6103a",
+      "bytes": 404142,
+      "bars": 4263,
+      "first_utc_date": "2010-01-04",
+      "last_utc_date": "2026-12-14",
+      "audit": {
+        "bars": 4263,
+        "duplicates": 0,
+        "non_monotonic": 0,
+        "invalid_ohlc": 0,
+        "max_gap_days": 5,
+        "max_allowed_gap_days": 6,
+        "passed": true
+      }
+    },
+    {
+      "asset": "SPY",
+      "asset_class": "US_COMMODITIES_ETF",
+      "source": "YAHOO",
+      "file": "C:\\ryuka\\qf-data\\prereg-005-global-1d\\SPY-1d.csv",
+      "sha256": "f2c7950808fee8b3b8154065fea93a97adc96b218f25a2bbfbba2048fad62c23",
+      "bytes": 412281,
+      "bars": 4263,
+      "first_utc_date": "2010-01-04",
+      "last_utc_date": "2026-12-14",
+      "audit": {
+        "bars": 4263,
+        "duplicates": 0,
+        "non_monotonic": 0,
+        "invalid_ohlc": 0,
+        "max_gap_days": 5,
+        "max_allowed_gap_days": 6,
+        "passed": true
+      }
+    },
+    {
+      "asset": "QQQ",
+      "asset_class": "US_COMMODITIES_ETF",
+      "source": "YAHOO",
+      "file": "C:\\ryuka\\qf-data\\prereg-005-global-1d\\QQQ-1d.csv",
+      "sha256": "aa87af68219ac0dcc9737074f897f15c19e2dcd969599a7db8044d956cfeaaee",
+      "bytes": 409388,
+      "bars": 4263,
+      "first_utc_date": "2010-01-04",
+      "last_utc_date": "2026-12-14",
+      "audit": {
+        "bars": 4263,
+        "duplicates": 0,
+        "non_monotonic": 0,
+        "invalid_ohlc": 0,
+        "max_gap_days": 5,
+        "max_allowed_gap_days": 6,
+        "passed": true
+      }
+    },
+    {
+      "asset": "TLT",
+      "asset_class": "US_COMMODITIES_ETF",
+      "source": "YAHOO",
+      "file": "C:\\ryuka\\qf-data\\prereg-005-global-1d\\TLT-1d.csv",
+      "sha256": "59b156923184d3505089542b4de3cb240b7c7899b18d06f12a7e598360a96ec0",
+      "bytes": 403566,
+      "bars": 4263,
+      "first_utc_date": "2010-01-04",
+      "last_utc_date": "2026-12-14",
+      "audit": {
+        "bars": 4263,
+        "duplicates": 0,
+        "non_monotonic": 0,
+        "invalid_ohlc": 0,
+        "max_gap_days": 5,
+        "max_allowed_gap_days": 6,
+        "passed": true
+      }
+    },
+    {
+      "asset": "BBCA.JK",
+      "asset_class": "ID_EQUITIES_IDX",
+      "source": "YAHOO",
+      "file": "C:\\ryuka\\qf-data\\prereg-005-global-1d\\BBCA.JK-1d.csv",
+      "sha256": "e369e8b387a0eb47066899817089b58bf712408e0a801629989059894582903e",
+      "bytes": 389925,
+      "bars": 4166,
+      "first_utc_date": "2010-01-04",
+      "last_utc_date": "2026-12-14",
+      "audit": {
+        "bars": 4166,
+        "duplicates": 0,
+        "non_monotonic": 0,
+        "invalid_ohlc": 0,
+        "max_gap_days": 12,
+        "max_allowed_gap_days": 14,
+        "passed": true
+      }
+    },
+    {
+      "asset": "DOGEUSDT",
+      "asset_class": "CRYPTO_FRESH",
+      "source": "BINANCE",
+      "file": "C:\\ryuka\\qf-data\\prereg-005-global-1d\\DOGEUSDT-1d.csv",
+      "sha256": "ebc166b6892f4b6371f60129b4a76fe32a90045f6d22b90853eeab11a6721bd8",
+      "bytes": 127041,
+      "bars": 2266,
+      "first_utc_date": "2020-10-01",
+      "last_utc_date": "2026-12-14",
+      "audit": {
+        "bars": 2266,
+        "duplicates": 0,
+        "non_monotonic": 0,
+        "invalid_ohlc": 0,
+        "max_gap_days": 1,
+        "max_allowed_gap_days": 3,
+        "passed": true
+      }
+    },
+    {
+      "asset": "AVAXUSDT",
+      "asset_class": "CRYPTO_FRESH",
+      "source": "BINANCE",
+      "file": "C:\\ryuka\\qf-data\\prereg-005-global-1d\\AVAXUSDT-1d.csv",
+      "sha256": "98f57e7f94e9803f280a5fefe57429dc4d90c1fc54a2bfafddff9c4427b075e9",
+      "bytes": 110402,
+      "bars": 2266,
+      "first_utc_date": "2020-10-01",
+      "last_utc_date": "2026-12-14",
+      "audit": {
+        "bars": 2266,
+        "duplicates": 0,
+        "non_monotonic": 0,
+        "invalid_ohlc": 0,
+        "max_gap_days": 1,
+        "max_allowed_gap_days": 3,
+        "passed": true
+      }
+    },
+    {
+      "asset": "DOTUSDT",
+      "asset_class": "CRYPTO_FRESH",
+      "source": "BINANCE",
+      "file": "C:\\ryuka\\qf-data\\prereg-005-global-1d\\DOTUSDT-1d.csv",
+      "sha256": "e16f98721742e2d0ed186933194386df5271335d1b9774126654421f51ffe3d7",
+      "bytes": 110856,
+      "bars": 2266,
+      "first_utc_date": "2020-10-01",
+      "last_utc_date": "2026-12-14",
+      "audit": {
+        "bars": 2266,
+        "duplicates": 0,
+        "non_monotonic": 0,
+        "invalid_ohlc": 0,
+        "max_gap_days": 1,
+        "max_allowed_gap_days": 3,
+        "passed": true
+      }
+    },
+    {
+      "asset": "ATOMUSDT",
+      "asset_class": "CRYPTO_FRESH",
+      "source": "BINANCE",
+      "file": "C:\\ryuka\\qf-data\\prereg-005-global-1d\\ATOMUSDT-1d.csv",
+      "sha256": "630209548502d6d6fe0f305f719dc2727dbb4a8bb322d3a4908932dcc873bb7d",
+      "bytes": 111509,
+      "bars": 2266,
+      "first_utc_date": "2020-10-01",
+      "last_utc_date": "2026-12-14",
+      "audit": {
+        "bars": 2266,
+        "duplicates": 0,
+        "non_monotonic": 0,
+        "invalid_ohlc": 0,
+        "max_gap_days": 1,
+        "max_allowed_gap_days": 3,
+        "passed": true
+      }
+    },
+    {
+      "asset": "UNIUSDT",
+      "asset_class": "CRYPTO_FRESH",
+      "source": "BINANCE",
+      "file": "C:\\ryuka\\qf-data\\prereg-005-global-1d\\UNIUSDT-1d.csv",
+      "sha256": "08b32ee4c9531fc873adba6d55a1d5baf7fd009bbedf77642c556d635604f879",
+      "bytes": 110540,
+      "bars": 2266,
+      "first_utc_date": "2020-10-01",
+      "last_utc_date": "2026-12-14",
+      "audit": {
+        "bars": 2266,
+        "duplicates": 0,
+        "non_monotonic": 0,
+        "invalid_ohlc": 0,
+        "max_gap_days": 1,
+        "max_allowed_gap_days": 3,
+        "passed": true
+      }
+    }
+  ]
+}
